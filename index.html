@@ -1,0 +1,2326 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Antithesis — get to the aha moment in 15m</title>
+  <meta name="description" content="Pick a bug you've been burned by. See how Antithesis catches and reproduces it." />
+  <style>
+    /* ─── Design tokens ───────────────────────────────────────────────
+       Palette ports the "Synthetic Certainty" theme used in both
+       app/tutorials/tutorials.css (picker) and bug-detail.css (detail).
+       Per-route bg/surface tints are overridden on scoped wrappers
+       (.picker-shell, .deep-scroll) in later phases. */
+    :root {
+      color-scheme: dark;
+
+      /* Surfaces */
+      --bg: #0d0a30;
+      --bg-deep: #0a0826;
+      --surface-low: #1a1640;
+      --surface: #221c4d;
+      --surface-high: #2a235c;
+      --surface-highest: #332a6a;
+
+      /* Foreground */
+      --on-surface: #f2dbfb;
+      --on-surface-var: #c9c4d7;
+      --outline: #928ea1;
+      --outline-var: #484555;
+
+      /* Brand */
+      --primary: #c9bfff;
+      --primary-strong: #917eff;
+      --primary-deep: #5d40dd;
+      --primary-deepest: #2e009c;
+
+      --secondary: #f3affa;
+      --secondary-deep: #673072;
+      --secondary-soft: #fed6ff;
+
+      --tertiary: #cac0f3;
+
+      /* Status */
+      --error: #ffb4ab;
+      --error-strong: #ff8a82;
+      --error-bg: #93000a;
+      --good: #b6f8c8;
+      --good-strong: #5be38a;
+
+      /* Type — system stack (no network fetch). The original site
+         used Space Grotesk / Manrope / JetBrains Mono via Google
+         Fonts; we fall back to the closest system equivalents. */
+      --display: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
+                 "Segoe UI", "Helvetica Neue", Inter, Arial, sans-serif;
+      --body:    ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
+                 "Segoe UI", Inter, Arial, sans-serif;
+      --label:   var(--display);
+      --mono:    ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo,
+                 Consolas, "Liberation Mono", monospace;
+      --code:    var(--mono);
+    }
+
+    /* ─── Reset / base ─── */
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; }
+    html { font-family: var(--body); }
+    body {
+      background:
+        radial-gradient(ellipse 90% 60% at 50% -10%,
+          rgba(145,126,255,0.16), transparent 60%),
+        radial-gradient(ellipse 70% 50% at 90% 110%,
+          rgba(243,175,250,0.10), transparent 65%),
+        linear-gradient(180deg, #0c0820 0%, #07050f 60%, #050308 100%);
+      color: var(--on-surface);
+      font-family: var(--body);
+      font-size: 16px;
+      line-height: 1.5;
+      min-height: 100vh;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+      display: flex;
+      flex-direction: column;
+    }
+    /* Ambient gradient orbs — layered on top of the body gradient. */
+    .bg-orb-top, .bg-orb-bottom {
+      position: fixed;
+      pointer-events: none;
+      z-index: 0;
+    }
+    .bg-orb-top {
+      top: 0; left: 0; right: 0; height: 700px;
+      background: radial-gradient(ellipse 80% 55% at 50% 0%,
+        rgba(139,92,246,0.14),
+        rgba(76,29,149,0.08) 45%,
+        transparent 75%);
+    }
+    .bg-orb-bottom {
+      inset: 0;
+      background: radial-gradient(ellipse 60% 40% at 80% 100%,
+        rgba(124,58,237,0.12), transparent 70%);
+    }
+    #root { position: relative; z-index: 1; }
+    #root { flex: 1; display: flex; flex-direction: column; }
+    a { color: inherit; }
+    button { font-family: inherit; }
+    img, svg { display: block; max-width: 100%; }
+
+    /* `<em>` accent (ported from globals.css) */
+    em {
+      font-style: normal;
+      color: #c9bfff;
+      transition: color 160ms ease;
+    }
+    em:hover { color: #917eff; }
+
+    /* ─── Global keyframes (from globals.css) ─── */
+    @keyframes fly-right {
+      0%   { transform: translate(0, -50%); opacity: 0; }
+      15%  { opacity: 1; }
+      85%  { opacity: 1; }
+      100% { transform: translate(80px, -50%); opacity: 0; }
+    }
+    @keyframes fly-left {
+      0%   { transform: translate(0, -50%); opacity: 0; }
+      15%  { opacity: 1; }
+      85%  { opacity: 1; }
+      100% { transform: translate(-80px, -50%); opacity: 0; }
+    }
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(-4px); }
+      to   { opacity: 1; transform: translateY(0); }
+    }
+
+    /* ─── Bug picker (#/sandbox), ported from components/bug-picker.tsx
+           and app/sandbox/tutorials.css ─── */
+    .picker-shell {
+      position: relative;
+      flex: 1;
+      min-height: 100vh;
+      background: transparent;
+      isolation: isolate;
+      display: flex; flex-direction: column; justify-content: flex-start;
+      padding-top: 10vh;
+    }
+    .picker-shell::before {
+      content: "";
+      position: absolute; inset: 0;
+      pointer-events: none; z-index: 0;
+      background:
+        radial-gradient(600px circle at 12% 8%, rgba(145,126,255,0.025), transparent 60%),
+        radial-gradient(500px circle at 92% 88%, rgba(243,175,250,0.02), transparent 60%),
+        radial-gradient(800px circle at 50% 110%, rgba(93,64,221,0.025), transparent 70%);
+    }
+    /* Background image replacement (Phase 9 may refine). The original
+       used /bg-buggy.png — we use a subtle radial overlay instead. */
+    .sandbox-bg {
+      position: fixed; inset: 0; z-index: 0;
+      pointer-events: none;
+      background:
+        radial-gradient(ellipse 70% 50% at 30% 20%, rgba(145,126,255,0.10), transparent 65%),
+        radial-gradient(ellipse 60% 50% at 80% 70%, rgba(243,175,250,0.08), transparent 65%);
+    }
+    .picker-shell .picker-root { position: relative; z-index: 1; }
+    .picker-shell .picker {
+      padding: 0 40px;
+      max-width: 1320px;
+      margin: 0 auto;
+      display: flex; flex-direction: column; align-items: center;
+    }
+    .picker-shell .picker > header {
+      display: flex; flex-direction: column; align-items: center; gap: 0;
+    }
+    .picker-shell .picker > header > div {
+      display: flex; flex-direction: column; align-items: center; gap: 16px; margin-bottom: 24px;
+      text-align: center;
+    }
+    .picker-shell .picker h2 {
+      font-family: var(--display);
+      font-size: 60px; line-height: 1.05;
+      letter-spacing: -0.025em; font-weight: 700;
+      margin: 0; color: #fff;
+      max-width: 30ch;
+    }
+    @media (max-width: 1100px) { .picker-shell .picker h2 { font-size: 44px; } }
+    .picker-shell .picker h3 {
+      font-family: var(--body);
+      font-size: 18px; font-weight: 400;
+      color: var(--on-surface-var);
+      margin: 0;
+    }
+    .picker-shell .picker p.sub { margin: 0 0 18px; }
+
+    /* Industry tag tabs */
+    .picker-shell .tag-tabs {
+      display: flex; gap: 8px; flex-wrap: wrap; justify-content: center;
+      margin: 24px 0 32px;
+    }
+    .picker-shell .tag-tab {
+      --ind: 145, 126, 255;
+      font-family: var(--body);
+      font-size: 16px; font-weight: 500;
+      background: rgba(255,255,255,0.03);
+      border: 1px solid rgba(255,255,255,0.10);
+      color: rgba(255,255,255,0.65);
+      padding: 9px 18px;
+      cursor: pointer;
+      border-radius: 4px;
+      transition: color 160ms ease, background 160ms ease,
+                  border-color 160ms ease, box-shadow 160ms ease;
+    }
+    .picker-shell .tag-tab[data-industry="web"]   { --ind: 145, 126, 255; }
+    .picker-shell .tag-tab[data-industry="fin"]   { --ind:  91, 155, 255; }
+    .picker-shell .tag-tab[data-industry="chain"] { --ind:  91, 227, 200; }
+    .picker-shell .tag-tab[data-industry="db"]    { --ind: 255, 211,  74; }
+    .picker-shell .tag-tab[data-industry="cloud"] { --ind: 255, 138,  58; }
+    .picker-shell .tag-tab:hover {
+      color: #fff;
+      background: rgba(var(--ind), 0.10);
+      border-color: rgba(var(--ind), 0.30);
+    }
+    .picker-shell .tag-tab.is-active {
+      color: #fff;
+      background: rgba(var(--ind), 0.22);
+      border-color: rgba(var(--ind), 0.55);
+      box-shadow: 0 0 0 1px rgba(var(--ind), 0.25),
+                  0 4px 18px -6px rgba(var(--ind), 0.45);
+    }
+
+    /* Card grid */
+    .picker-shell .cards {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 16px;
+      width: 100%;
+      --ind: 145, 126, 255;
+    }
+    .picker-shell .cards[data-industry="web"]   { --ind: 145, 126, 255; }
+    .picker-shell .cards[data-industry="fin"]   { --ind:  91, 155, 255; }
+    .picker-shell .cards[data-industry="chain"] { --ind:  91, 227, 200; }
+    .picker-shell .cards[data-industry="db"]    { --ind: 255, 211,  74; }
+    .picker-shell .cards[data-industry="cloud"] { --ind: 255, 138,  58; }
+
+    .picker-shell .card {
+      position: relative;
+      display: flex; flex-direction: column;
+      min-height: 230px;
+      padding: 22px 24px;
+      border: 2px solid rgba(var(--ind), 0.5);
+      background: #000;
+      border-radius: 4px;
+      cursor: pointer;
+      overflow: hidden;
+      text-decoration: none;
+      color: inherit;
+      transition: border-color 220ms ease, transform 220ms ease,
+                  box-shadow 220ms ease;
+    }
+    .picker-shell .card::before {
+      content: "";
+      position: absolute; top: 0; left: 0; right: 0;
+      height: 1px;
+      background: linear-gradient(90deg, transparent,
+        rgba(var(--ind), 0.65), transparent);
+      opacity: 0;
+      transition: opacity 220ms ease;
+    }
+    .picker-shell .card:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 14px 40px -18px rgba(var(--ind), 0.55);
+    }
+    .picker-shell .card:hover::before { opacity: 1; }
+
+    .picker-shell .card-body {
+      position: relative;
+      flex: 1;
+      display: flex; align-items: center; justify-content: center;
+      margin: 8px 0 4px;
+      z-index: 1;
+    }
+    .picker-shell .card-name,
+    .picker-shell .card .sub-line {
+      position: absolute;
+      inset: 0;
+      display: flex; align-items: center; margin: 0;
+      transition: opacity 220ms ease, transform 220ms ease;
+    }
+    .picker-shell .card-name {
+      justify-content: center;
+      text-align: center;
+      font-family: var(--display);
+      font-size: 30px; font-weight: 600;
+      letter-spacing: -0.015em; line-height: 1.1;
+      color: #fff;
+      opacity: 1;
+    }
+    .picker-shell .card .sub-line {
+      justify-content: flex-start;
+      text-align: left;
+      font-family: var(--body);
+      font-size: 18px; line-height: 1.45;
+      color: #fff;
+      opacity: 0;
+      transform: translateY(6px);
+    }
+    .picker-shell .card:hover .card-name {
+      opacity: 0; transform: translateY(-6px);
+    }
+    .picker-shell .card:hover .sub-line {
+      opacity: 0.95; transform: none;
+    }
+
+    .picker-shell .card-bug {
+      position: absolute;
+      bottom: -16px; right: -16px;
+      width: 140px; height: 140px;
+      color: rgb(var(--ind));
+      opacity: 0;
+      transform: rotate(-22deg);
+      pointer-events: none;
+      z-index: 0;
+      transition: opacity 220ms ease;
+    }
+    .picker-shell .card:hover .card-bug { opacity: 0.15; }
+    .picker-shell .card-bug-mark {
+      position: absolute;
+      top: 18px; left: 22px;
+      width: 32px; height: 32px;
+      color: rgb(var(--ind));
+      opacity: 1;
+      pointer-events: none;
+      z-index: 2;
+      transition: opacity 220ms ease;
+    }
+    .picker-shell .card:hover .card-bug-mark { opacity: 0; }
+    .picker-shell .card-arrow {
+      position: absolute;
+      top: 18px; right: 22px;
+      font-size: 18px; line-height: 1;
+      color: rgb(var(--ind));
+      opacity: 0;
+      transition: transform 200ms ease, opacity 200ms ease;
+      z-index: 2;
+      pointer-events: none;
+    }
+    .picker-shell .card:hover .card-arrow {
+      opacity: 1;
+      transform: translateX(3px);
+    }
+
+    .picker-shell .fade-in {
+      animation: pickerFadeIn 320ms ease both;
+    }
+    @keyframes pickerFadeIn {
+      from { opacity: 0; transform: translateY(8px); }
+      to   { opacity: 1; transform: none; }
+    }
+
+    @media (max-width: 1100px) {
+      .picker-shell .cards { grid-template-columns: repeat(2, 1fr); }
+    }
+    @media (max-width: 700px) {
+      .picker-shell .cards { grid-template-columns: 1fr; }
+      .picker-shell .picker { padding: 0 20px 64px; }
+    }
+
+    /* ─── Phase-0 scaffold styles (temp; removed once each view ships) ─── */
+    .scaffold {
+      max-width: 720px;
+      margin: 0 auto;
+      padding: 64px 24px;
+    }
+    .scaffold h1 {
+      font-family: var(--display);
+      font-size: 32px;
+      letter-spacing: -0.02em;
+      margin: 0 0 12px;
+    }
+    .scaffold p { color: var(--on-surface-var); margin: 0 0 24px; }
+    .scaffold nav { display: flex; gap: 12px; flex-wrap: wrap; }
+    .scaffold nav a {
+      display: inline-block;
+      padding: 8px 14px;
+      border: 1px solid rgba(202,192,243,0.15);
+      border-radius: 8px;
+      text-decoration: none;
+      color: var(--on-surface);
+      font-size: 14px;
+      transition: border-color 160ms ease, color 160ms ease;
+    }
+    .scaffold nav a:hover {
+      border-color: var(--primary);
+      color: var(--primary);
+    }
+    .scaffold .route-tag {
+      display: inline-block;
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--primary);
+      background: rgba(145,126,255,0.12);
+      border: 1px solid rgba(145,126,255,0.25);
+      border-radius: 6px;
+      padding: 2px 8px;
+      margin-bottom: 16px;
+    }
+
+    /* ─── Bug detail view (#/sandbox/:id), ported from
+           app/sandbox/[bug]/bug-detail.css ─── */
+    .deep-scroll {
+      --bg: #000;
+      --bg-deep: #050505;
+      --surface: #110d18;
+      --surface-high: #15101e;
+      --on-surface: #f2dbfb;
+      --on-surface-var: #c9c4d7;
+      --outline-var: #484555;
+      --primary: #c9bfff;
+      --primary-strong: #917eff;
+      --primary-deep: #5d40dd;
+      --primary-deepest: #2e009c;
+      --secondary: #f3affa;
+      --secondary-soft: #fed6ff;
+      --good-strong: #5be38a;
+      --err: #ff8a82;
+      position: relative;
+      color: var(--on-surface);
+      isolation: isolate;
+      padding-bottom: 0;
+    }
+    .deep-scroll * { box-sizing: border-box; }
+    .deep-scroll::before {
+      content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 0;
+      background:
+        radial-gradient(600px circle at 12% 8%, rgba(145,126,255,0.025), transparent 60%),
+        radial-gradient(500px circle at 92% 88%, rgba(243,175,250,0.02), transparent 60%),
+        radial-gradient(800px circle at 50% 110%, rgba(93,64,221,0.025), transparent 70%);
+    }
+    .deep-scroll .back-link {
+      font-family: var(--label); font-size: 14px; font-weight: 500;
+      color: var(--primary);
+      background: rgba(36,22,45,0.78);
+      border: 1px solid rgba(145,126,255,0.35);
+      cursor: pointer; padding: 9px 16px;
+      border-radius: 999px;
+      display: inline-flex; align-items: center; gap: 8px;
+      position: fixed; top: 24px; left: 32px; z-index: 30;
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      text-decoration: none;
+      transition: background 160ms ease, color 160ms ease;
+    }
+    .deep-scroll .back-link:hover { background: rgba(145,126,255,0.28); color: var(--on-surface); }
+
+    .deep-scroll .vsec {
+      position: relative;
+      min-height: 100vh;
+      display: flex; flex-direction: column; justify-content: center;
+      padding: 48px 80px;
+      scroll-margin-top: 24px;
+      z-index: 1;
+    }
+    .deep-scroll .vsec-code   { background: linear-gradient(180deg, transparent, rgba(145,126,255,0.015)); justify-content: flex-start; padding-top: 10vh; }
+    .deep-scroll .vsec-tree   { background: linear-gradient(180deg, rgba(145,126,255,0.015), rgba(243,175,250,0.015)); }
+    .deep-scroll .vsec-caught { background: linear-gradient(180deg, rgba(243,175,250,0.015), rgba(145,126,255,0.015)); }
+    .deep-scroll .vsec-inner {
+      width: 100%; max-width: 1280px; margin: 0 auto;
+      flex: 1; display: flex; flex-direction: column; justify-content: center; align-items: center;
+    }
+    .deep-scroll .vsec-code .vsec-inner {
+      flex: 0 0 auto; max-width: 1200px;
+      gap: 28px; margin: 0 auto;
+    }
+    .deep-scroll .vsec-code .code { width: 100%; }
+    .deep-scroll .vsec-code .invariant { width: 100%; }
+    .deep-scroll .vsec-tree .vsec-inner { align-items: stretch; max-width: 1600px; }
+    .deep-scroll .vsec-tree { padding-left: 24px; padding-right: 24px; }
+    .deep-scroll .findit-stage { padding: 20px 16px; }
+    .deep-scroll .vsec-caught .vsec-inner { align-items: stretch; }
+    .deep-scroll .vsec-cta-wrap { display: flex; justify-content: center; margin-top: 20px; }
+    .deep-scroll .vsec-caught .vsec-cta-wrap { padding-bottom: 64px; }
+    .deep-scroll .vsec-code .bug-headline h1 { font-size: 56px; }
+
+    .deep-scroll .bug-headline { display: flex; align-items: center; gap: 18px; }
+    .deep-scroll .bug-headline h1 {
+      font-family: var(--display);
+      font-size: 48px; line-height: 1.05; letter-spacing: -0.025em;
+      font-weight: 600; margin: 0; color: var(--on-surface);
+    }
+    .deep-scroll .code-intro {
+      font-family: var(--label); font-size: 12px; font-weight: 500;
+      letter-spacing: 0.18em; text-transform: uppercase;
+      color: var(--on-surface-var);
+      margin-top: 6px;
+      display: inline-flex; align-items: center; gap: 10px;
+    }
+    .deep-scroll .code-intro::before {
+      content: ""; width: 14px; height: 1px;
+      background: var(--on-surface-var); opacity: 0.6;
+    }
+
+    .deep-scroll .invariant {
+      background: linear-gradient(180deg, rgba(243,175,250,0.10), rgba(243,175,250,0.04));
+      border: 1px solid rgba(243,175,250,0.30);
+      border-radius: 12px;
+      padding: 18px 22px;
+      display: flex; align-items: flex-start; gap: 14px;
+      opacity: 0;
+      animation: invariantFadeIn 600ms cubic-bezier(.2,.8,.2,1) 1800ms forwards;
+    }
+    @keyframes invariantFadeIn {
+      from { opacity: 0; transform: translateY(6px); }
+      to   { opacity: 1; transform: none; }
+    }
+    .deep-scroll .invariant .lab {
+      font-family: var(--label); font-size: 11px; font-weight: 500;
+      letter-spacing: 0.14em; text-transform: uppercase;
+      color: var(--secondary); margin-bottom: 6px;
+      display: flex; align-items: center; gap: 8px;
+    }
+    .deep-scroll .invariant .lab::before { content: "⚠️"; font-size: 14px; }
+    .deep-scroll .invariant .stmt {
+      font-family: var(--display); font-size: 18px; font-weight: 500;
+      letter-spacing: -0.01em; line-height: 1.4;
+      margin: 0; color: var(--on-surface);
+      min-height: 1.4em;
+    }
+    .deep-scroll .type-caret {
+      display: inline-block;
+      width: 2px; height: 1em;
+      margin-left: 2px;
+      vertical-align: -2px;
+      background: var(--secondary);
+      animation: typeCaretBlink 0.9s steps(1) infinite;
+    }
+    .deep-scroll .type-caret.is-done {
+      animation: typeCaretBlink 0.9s steps(1) infinite;
+      opacity: 0;
+      transition: opacity 600ms ease 600ms;
+    }
+    @keyframes typeCaretBlink {
+      0%, 50% { opacity: 1; }
+      50.01%, 100% { opacity: 0; }
+    }
+
+    .deep-scroll .code {
+      background: var(--bg-deep);
+      border: 1px solid rgba(202,192,243,0.12);
+      border-radius: 12px;
+      padding: 28px 32px;
+      font-family: var(--code);
+      font-size: 17px; line-height: 1.65;
+      overflow: auto; position: relative;
+    }
+    .deep-scroll .code .titlebar {
+      position: absolute; top: 0; right: 0;
+      font-family: var(--label); font-size: 11px;
+      letter-spacing: 0.14em; text-transform: uppercase;
+      color: var(--on-surface-var);
+      padding: 10px 14px;
+    }
+    .deep-scroll .code pre { margin: 0; white-space: pre; font-family: var(--code); color: var(--on-surface); }
+    .deep-scroll .tok-kw    { color: #f3affa; }
+    .deep-scroll .tok-fn    { color: #c9bfff; }
+    .deep-scroll .tok-str   { color: #b6f8c8; }
+    .deep-scroll .tok-num   { color: #ffd49e; }
+    .deep-scroll .tok-com   { color: #7c7390; font-style: italic; }
+    .deep-scroll .tok-var   { color: #f2dbfb; }
+    .deep-scroll .tok-prop  { color: #ffd49e; }
+    .deep-scroll .tok-punct { color: #cac0f3; }
+    .deep-scroll .tok-bug   { color: #ff8a82; background: rgba(255,138,130,0.12); padding: 0 3px; border-radius: 3px; }
+    .deep-scroll .tok-plain { color: inherit; }
+
+    /* Viz panel + stepper */
+    .deep-scroll .viz-panel {
+      background: rgba(40,26,49,0.6);
+      border: 1px solid rgba(202,192,243,0.12);
+      border-radius: 12px;
+      padding: 24px;
+      display: flex; flex-direction: column; gap: 18px;
+      position: relative;
+      backdrop-filter: blur(6px);
+      width: 100%; max-width: 720px; margin: 0 auto;
+      overflow: hidden;
+    }
+    .deep-scroll .viz-stage svg { display: block; max-width: 100%; }
+    .deep-scroll .viz-head {
+      display: flex; justify-content: space-between; align-items: center;
+      font-family: var(--label); font-size: 11px; font-weight: 500;
+      letter-spacing: 0.14em; text-transform: uppercase;
+      color: var(--on-surface-var);
+    }
+    .deep-scroll .viz-head .pill {
+      display: inline-flex; align-items: center; gap: 8px;
+      background: rgba(145,126,255,0.18); color: var(--primary);
+      border: 1px solid rgba(145,126,255,0.40);
+      padding: 4px 12px; border-radius: 999px; font-size: 10px;
+    }
+    .deep-scroll .viz-head .pill .dot {
+      width: 6px; height: 6px; border-radius: 50%;
+      background: var(--primary-strong);
+      box-shadow: 0 0 8px var(--primary-strong);
+    }
+    .deep-scroll .viz-stage { flex: 1; min-height: 220px; }
+
+    .deep-scroll .stepper-wrap { display: flex; flex-direction: column; gap: 14px; }
+    .deep-scroll .step-caption {
+      display: flex; align-items: baseline; gap: 14px;
+      font-family: var(--display);
+      padding: 14px 18px;
+      background: rgba(40,26,49,0.6);
+      border: 1px solid rgba(202,192,243,0.12);
+      border-radius: 10px;
+      min-height: 56px;
+    }
+    .deep-scroll .step-tag {
+      font-family: var(--mono); font-size: 10px; font-weight: 500;
+      letter-spacing: 0.16em; text-transform: uppercase;
+      color: var(--primary); flex-shrink: 0;
+      padding: 4px 9px; border-radius: 4px;
+      background: rgba(145,126,255,0.18);
+      border: 1px solid rgba(145,126,255,0.30);
+    }
+    .deep-scroll .step-text { font-size: 15px; line-height: 1.4; color: var(--on-surface); }
+    .deep-scroll .stepper {
+      display: flex; align-items: center; gap: 12px;
+      font-family: var(--label); font-size: 11px; color: var(--on-surface-var);
+    }
+    .deep-scroll .step-btn {
+      background: rgba(145,126,255,0.14);
+      border: 1px solid rgba(145,126,255,0.32);
+      color: var(--primary);
+      font-family: var(--label); font-size: 11px; font-weight: 500;
+      padding: 6px 12px; cursor: pointer;
+      border-radius: 999px;
+      letter-spacing: 0.04em;
+      flex-shrink: 0;
+    }
+    .deep-scroll .step-btn:hover:not(:disabled) { background: rgba(145,126,255,0.28); }
+    .deep-scroll .step-btn:disabled { opacity: 0.30; cursor: not-allowed; }
+    .deep-scroll .play-btn {
+      width: 32px; height: 32px;
+      display: flex; align-items: center; justify-content: center;
+      background: var(--primary-strong);
+      border: 0; color: var(--bg);
+      border-radius: 50%; cursor: pointer; flex-shrink: 0;
+      box-shadow: 0 0 18px rgba(145,126,255,0.55);
+      transition: all 160ms ease;
+    }
+    .deep-scroll .play-btn:hover { background: var(--primary); transform: scale(1.06); }
+    .deep-scroll .step-track {
+      flex: 1; position: relative; height: 4px;
+      background: var(--surface-high);
+      border-radius: 999px; cursor: pointer;
+    }
+    .deep-scroll .step-fill {
+      position: absolute; left: 0; top: 0; bottom: 0;
+      background: linear-gradient(90deg, var(--primary-deep), var(--primary-strong));
+      border-radius: 999px;
+      transition: width 240ms cubic-bezier(.5,.0,.2,1);
+    }
+    .deep-scroll .step-head {
+      position: absolute; top: 50%;
+      width: 14px; height: 14px;
+      background: var(--primary-strong);
+      border-radius: 50%;
+      box-shadow: 0 0 14px rgba(145,126,255,0.7);
+      transform: translate(-50%, -50%);
+      transition: left 240ms cubic-bezier(.5,.0,.2,1);
+    }
+    .deep-scroll .inline-code {
+      font-family: var(--mono); font-size: 0.92em;
+      background: rgba(145,126,255,0.14);
+      color: var(--primary);
+      padding: 1px 6px; border-radius: 4px;
+      border: 1px solid rgba(145,126,255,0.25);
+    }
+    .deep-scroll .race-flash { animation: deepFlash 700ms ease-in-out infinite; }
+    @keyframes deepFlash { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+
+    /* Verdict + case studies */
+    .deep-scroll .caught-inner {
+      text-align: left;
+      align-items: stretch;
+      display: flex; flex-direction: column; gap: 36px;
+      width: 100%; max-width: 720px; margin: 0 auto;
+    }
+    .deep-scroll .caught-verdict { display: flex; flex-direction: column; align-items: flex-start; }
+    .deep-scroll .caught-anim .viz-panel { margin: 0; max-width: none; width: 100%; }
+    .deep-scroll .verdict-text {
+      font-family: var(--display);
+      font-size: clamp(20px, 1.8vw, 26px);
+      line-height: 1.3; letter-spacing: -0.01em;
+      font-weight: 500; margin: 0; color: #fff;
+      max-width: 50ch;
+    }
+    .deep-scroll .verdict-text .em { color: #fff; font-weight: 600; }
+    .deep-scroll .verdict-text code {
+      font-family: var(--mono); font-size: 0.82em;
+      background: rgba(145,126,255,0.16);
+      border: 1px solid rgba(145,126,255,0.30);
+      padding: 2px 8px; border-radius: 6px;
+      color: #fff; font-weight: 500;
+    }
+    .deep-scroll .case-studies {
+      width: 100%; max-width: 1100px; margin: 0 auto;
+      padding-top: 64px;
+      display: flex; flex-direction: column; align-items: center; gap: 24px;
+    }
+    .deep-scroll .case-studies-lab {
+      font-family: var(--label); font-size: 12px; font-weight: 500;
+      letter-spacing: 0.16em; text-transform: uppercase;
+      color: rgba(255,255,255,0.65);
+      text-align: center;
+    }
+    .deep-scroll .case-studies-list {
+      list-style: none; margin: 0; padding: 0;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 1px;
+      width: 100%;
+      background: linear-gradient(180deg, rgba(20,12,28,0.85), rgba(14,10,20,0.9));
+      border: 1px solid rgba(202,192,243,0.12);
+      border-radius: 14px;
+      overflow: hidden;
+    }
+    .deep-scroll .case-study {
+      display: flex; flex-direction: column; align-items: flex-start; gap: 18px;
+      padding: 32px 36px 28px;
+      background: rgba(20,12,28,0.85);
+    }
+    .deep-scroll .case-study-logo {
+      font-family: var(--display); font-size: 14px; font-weight: 600;
+      letter-spacing: 0.12em;
+      color: rgba(255,255,255,0.92);
+      text-transform: uppercase;
+    }
+    .deep-scroll .case-study-stat {
+      font-family: var(--display);
+      font-size: clamp(56px, 6vw, 80px);
+      font-weight: 700; letter-spacing: -0.03em; line-height: 1;
+      color: var(--primary-strong);
+      margin-top: 4px;
+    }
+    .deep-scroll .case-study-desc {
+      font-family: var(--body);
+      font-size: 15px; line-height: 1.45;
+      color: rgba(255,255,255,0.78);
+      margin: 0; max-width: 30ch;
+    }
+    .deep-scroll .case-study-link {
+      font-family: var(--body); font-size: 14px; font-weight: 500;
+      color: var(--primary);
+      text-decoration: underline;
+      text-underline-offset: 3px;
+      transition: color 160ms ease;
+    }
+    .deep-scroll .case-study-link:hover { color: var(--on-surface); }
+    @media (max-width: 900px) {
+      .deep-scroll .case-studies-list { grid-template-columns: 1fr; }
+    }
+
+    /* Action CTA */
+    .deep-scroll .action-cta {
+      appearance: none; -webkit-appearance: none;
+      display: inline-flex; align-items: center; gap: 18px;
+      padding: 18px 32px 18px 36px;
+      font-family: var(--display);
+      font-size: 18px; font-weight: 500; letter-spacing: -0.005em;
+      color: var(--on-surface);
+      background: linear-gradient(135deg, rgba(145,126,255,0.22), rgba(243,175,250,0.16));
+      border: 1px solid rgba(202,192,243,0.32);
+      border-radius: 999px;
+      cursor: pointer;
+      box-shadow:
+        0 1px 0 rgba(255,255,255,0.06) inset,
+        0 12px 36px rgba(93,64,221,0.20);
+      transition: transform 220ms cubic-bezier(.2,.8,.2,1),
+                  box-shadow 220ms ease,
+                  background 220ms ease,
+                  border-color 220ms ease;
+      text-decoration: none;
+    }
+    .deep-scroll .action-cta:hover {
+      transform: translateY(-2px);
+      background: linear-gradient(135deg, rgba(145,126,255,0.34), rgba(243,175,250,0.24));
+      border-color: rgba(202,192,243,0.55);
+      box-shadow:
+        0 1px 0 rgba(255,255,255,0.10) inset,
+        0 18px 44px rgba(93,64,221,0.32),
+        0 0 0 6px rgba(145,126,255,0.10);
+    }
+    .deep-scroll .action-cta:active { transform: translateY(0); }
+    .deep-scroll .action-cta-text {
+      background: linear-gradient(120deg, var(--on-surface), var(--secondary-soft));
+      -webkit-background-clip: text; background-clip: text; color: transparent;
+    }
+    .deep-scroll .action-cta-arrow {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 30px; height: 30px;
+      border-radius: 999px;
+      background: rgba(20,12,28,0.5);
+      border: 1px solid rgba(202,192,243,0.22);
+      color: var(--primary);
+      font-size: 14px; font-weight: 600;
+      animation: ctaArrowBob 2.4s ease-in-out infinite;
+    }
+    @keyframes ctaArrowBob {
+      0%, 100% { transform: translateY(0); }
+      50%      { transform: translateY(3px); }
+    }
+
+    /* FindIt tree */
+    .deep-scroll .findit {
+      width: 100%; max-width: 1600px; margin: 0 auto;
+      display: flex; flex-direction: column; gap: 18px;
+    }
+    .deep-scroll .findit-head {
+      display: flex; align-items: center; justify-content: flex-start;
+      gap: 28px;
+    }
+    .deep-scroll .findit-head h2 {
+      font-family: var(--display);
+      font-size: 24px; line-height: 1.3; letter-spacing: -0.015em;
+      font-weight: 500; margin: 0; color: var(--on-surface);
+      max-width: 70ch;
+    }
+    .deep-scroll .findit-stat {
+      flex-shrink: 0;
+      display: flex; flex-direction: column; align-items: flex-start;
+      padding-right: 24px;
+      border-right: 1px solid rgba(202,192,243,0.18);
+    }
+    .deep-scroll .findit-stat-num {
+      font-family: var(--display);
+      font-size: 32px; font-weight: 600; letter-spacing: -0.02em;
+      line-height: 1; color: #fff;
+    }
+    .deep-scroll .findit-stat-lbl {
+      margin-top: 6px;
+      font-family: var(--label); font-size: 11px; font-weight: 500;
+      letter-spacing: 0.14em; text-transform: uppercase;
+      color: rgba(255,255,255,0.65);
+    }
+    .deep-scroll .findit-em {
+      background: linear-gradient(120deg, var(--primary), var(--secondary));
+      -webkit-background-clip: text; background-clip: text; color: transparent;
+    }
+    .deep-scroll .findit-stage {
+      background:
+        radial-gradient(900px 320px at 18% 50%, rgba(145,126,255,0.10), transparent 70%),
+        linear-gradient(180deg, rgba(40,26,49,0.5), rgba(20,12,28,0.7));
+      border: 1px solid rgba(202,192,243,0.12);
+      border-radius: 14px;
+      padding: 12px 10px;
+      position: relative; overflow: hidden;
+    }
+    .deep-scroll .findit-svg { width: 100%; height: auto; max-height: 78vh; display: block; font-family: var(--label); }
+    .deep-scroll .findit-svg .edge path { opacity: 0; transition: opacity 420ms ease; }
+    .deep-scroll .findit-svg .edge.v path { opacity: 1; }
+    .deep-scroll .findit-svg .edge-label { opacity: 0; transition: opacity 320ms ease; }
+    .deep-scroll .findit-svg .edge-label.v { opacity: 1; }
+    .deep-scroll .findit-svg .flbl {
+      font-size: 13px; font-weight: 500; letter-spacing: 0.02em;
+      fill: #cac0f3; opacity: 0.78;
+    }
+    .deep-scroll .findit-svg .flbl.on { fill: #f3affa; opacity: 1; font-size: 14px; }
+    .deep-scroll .findit-svg .flbl.found { fill: #ff8a82; opacity: 1; font-weight: 600; font-size: 14px; }
+    .deep-scroll .findit-svg .node { opacity: 0; transition: opacity 220ms ease; }
+    .deep-scroll .findit-svg .node.v { opacity: 1; }
+    .deep-scroll .findit-svg .root-lbl {
+      font-size: 11px; font-weight: 500; letter-spacing: 0.18em;
+      fill: var(--on-surface-var); text-transform: uppercase;
+    }
+    .deep-scroll .findit-svg .found-pulse {
+      transform-origin: center; transform-box: fill-box;
+      animation: foundPulse 1.6s ease-out infinite;
+    }
+    @keyframes foundPulse {
+      0%   { opacity: 0.55; transform: scale(0.7); }
+      100% { opacity: 0;    transform: scale(2.4); }
+    }
+    .deep-scroll .findit-running {
+      position: absolute; top: 18px; right: 22px; z-index: 5;
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 6px 12px;
+      background: rgba(20,12,28,0.65);
+      border: 1px solid rgba(202,192,243,0.20);
+      border-radius: 999px;
+      font-family: var(--mono); font-size: 11px;
+      color: var(--secondary-soft);
+      backdrop-filter: blur(10px);
+    }
+    .deep-scroll .findit-running-dot {
+      width: 8px; height: 8px; border-radius: 999px;
+      background: var(--primary-strong);
+      box-shadow: 0 0 10px var(--primary-strong);
+      animation: findItRunDot 1s ease-in-out infinite;
+    }
+    @keyframes findItRunDot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50%      { opacity: 0.5; transform: scale(0.7); }
+    }
+    .deep-scroll .found-popup {
+      display: inline-flex; flex-direction: column; gap: 6px;
+      padding: 12px 14px;
+      background: linear-gradient(180deg, rgba(48,18,22,0.96), rgba(34,12,16,0.96));
+      border: 1px solid rgba(255,107,107,0.55);
+      border-radius: 10px;
+      box-shadow:
+        0 0 0 1px rgba(255,107,107,0.20),
+        0 14px 36px rgba(255,60,60,0.28),
+        0 0 28px rgba(255,107,107,0.20);
+      white-space: nowrap; position: relative;
+      animation: foundPopupIn 380ms cubic-bezier(.2,.8,.2,1) both;
+    }
+    .deep-scroll .found-popup::before {
+      content: ''; position: absolute;
+      left: -7px; top: 50%; transform: translateY(-50%) rotate(45deg);
+      width: 10px; height: 10px;
+      background: linear-gradient(180deg, rgba(48,18,22,0.96), rgba(34,12,16,0.96));
+      border-left: 1px solid rgba(255,107,107,0.55);
+      border-bottom: 1px solid rgba(255,107,107,0.55);
+    }
+    .deep-scroll .found-popup-title {
+      font-family: var(--label); font-size: 11px; font-weight: 600;
+      letter-spacing: 0.16em; text-transform: uppercase;
+      color: #ff8a82;
+      display: inline-flex; align-items: center; gap: 6px;
+    }
+    .deep-scroll .found-popup-x {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 14px; height: 14px; border-radius: 999px;
+      background: rgba(255,107,107,0.22); color: #ff6b6b;
+      font-size: 10px; font-weight: 700;
+    }
+    @keyframes foundPopupIn {
+      from { opacity: 0; transform: translateY(-4px) scale(0.92); }
+      to   { opacity: 1; transform: translateY(0) scale(1); }
+    }
+
+    /* Side nav */
+    .deep-scroll .vnav {
+      position: fixed; top: 50%; right: 28px;
+      transform: translateY(-50%);
+      z-index: 25;
+      display: flex; flex-direction: column; gap: 6px;
+      padding: 10px;
+      background: rgba(20,12,28,0.55);
+      border: 1px solid rgba(202,192,243,0.12);
+      border-radius: 16px;
+      backdrop-filter: blur(12px);
+    }
+    .deep-scroll .vnav-btn {
+      appearance: none; -webkit-appearance: none;
+      display: flex; align-items: center; gap: 10px;
+      padding: 8px 14px 8px 8px;
+      background: transparent;
+      border: 0; border-radius: 10px;
+      cursor: pointer;
+      color: var(--on-surface-var);
+      font-family: var(--label); font-size: 12px; font-weight: 500;
+      letter-spacing: 0.04em;
+      transition: color 160ms ease, background 160ms ease;
+    }
+    .deep-scroll .vnav-btn:hover { color: var(--on-surface); background: rgba(202,192,243,0.06); }
+    .deep-scroll .vnav-num {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 24px; height: 24px;
+      border-radius: 999px;
+      background: rgba(202,192,243,0.10);
+      border: 1px solid rgba(202,192,243,0.18);
+      font-family: var(--display); font-size: 11px; font-weight: 600;
+      color: var(--on-surface-var);
+      transition: all 200ms ease;
+    }
+    .deep-scroll .vnav-btn.active { color: var(--on-surface); background: rgba(145,126,255,0.14); }
+    .deep-scroll .vnav-btn.active .vnav-num {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: var(--primary-deepest);
+      box-shadow: 0 0 18px rgba(145,126,255,0.45);
+    }
+
+    .deep-scroll svg text { font-family: var(--mono); font-size: 11px; fill: var(--on-surface-var); }
+
+    .deep-scroll .fade-in { animation: deepFadeIn 320ms ease both; }
+    @keyframes deepFadeIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+
+    @media (max-width: 1100px) {
+      .deep-scroll .vsec { padding: 48px 32px; }
+      .deep-scroll .vnav { right: 12px; padding: 6px; }
+      .deep-scroll .vnav-lbl { display: none; }
+      .deep-scroll .vnav-btn { padding: 6px; }
+      .deep-scroll .back-link { left: 16px; top: 16px; }
+      .deep-scroll .vsec-code .bug-headline h1 { font-size: 36px; }
+    }
+    @media (max-width: 720px) {
+      .deep-scroll .vsec { padding: 40px 20px; }
+      .deep-scroll .verdict-text { font-size: 18px; }
+      .deep-scroll .action-cta { font-size: 15px; padding: 14px 20px 14px 24px; gap: 12px; }
+      .deep-scroll .back-link { padding: 8px 12px; gap: 0; font-size: 16px; }
+      .deep-scroll .back-link-text { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="bg-orb-top" aria-hidden="true"></div>
+  <div class="bg-orb-bottom" aria-hidden="true"></div>
+  <div id="root"></div>
+
+  <script>
+  // ─── Data: PICKER_BUGS ──────────────────────────────────────────────
+  // Ported from lib/picker-bugs.ts. Shape:
+  //   { id, name, emoji, descriptions: Record<industry, string>,
+  //     tag, invariant, codeFile, code: string[][], verdict, faults: string[] }
+  //
+  // `code` is a list of "code lines". Each line is a flat array of
+  // alternating (tokenClass, text) pairs. A sole ["br"] marks a line break.
+  // An empty array marks a blank line. Tokens render as <span class="tok-{class}">.
+  const PICKER_BUGS = [
+    {
+      id: "race",
+      name: "Race Condition",
+      emoji: "🐛",
+      descriptions: {
+        "Web apps":
+          "Two cron jobs — one clears a cache and recalculates, the other reads it. They align in the same 10ms window. Reader gets null.",
+        "Fintech":
+          "Two payment processors read the same account balance simultaneously. One transfer goes through that shouldn’t.",
+        "Blockchain":
+          "Two nodes validate the same transaction in the same block window. One gets committed. The other never knows.",
+        "Databases":
+          "Two queries write to the same row. The lock window is 8ms. One write silently disappears.",
+        "Cloud infrastructure":
+          "Two autoscaler jobs read the same instance count. Both spin up new nodes. You’re now running double the capacity.",
+      },
+      tag: "Concurrency",
+      invariant: "This value should never be null when read",
+      codeFile: "revenue-cache.js",
+      code: [
+        ["kw", "let ", "var", "cachedRevenue", "punct", " = ", "kw", "null", "punct", ";"], ["br"],
+        [],
+        ["kw", "async function ", "fn", "refreshRevenueCache", "punct", "() {"], ["br"],
+        ["  ", "var", "cachedRevenue", "punct", " = ", "kw", "null", "punct", ";                          ", "com", "// briefly null while recalculating"], ["br"],
+        ["  ", "kw", "const ", "var", "payments", "punct", " = ", "kw", "await ", "fn", "fetchTodaysPayments", "punct", "();  ", "com", "// takes ~10ms"], ["br"],
+        ["  ", "var", "cachedRevenue", "punct", " = ", "var", "payments", "punct", ".", "fn", "reduce", "punct", "((", "var", "sum", "punct", ", ", "var", "p", "punct", ") => ", "var", "sum", "punct", " + ", "var", "p", "punct", ".", "prop", "amount", "punct", ", ", "num", "0", "punct", ");"], ["br"],
+        ["punct", "}"], ["br"],
+        [],
+        ["kw", "async function ", "fn", "sendRevenueAlert", "punct", "() {"], ["br"],
+        ["  ", "kw", "if ", "punct", "(", "var", "cachedRevenue", "punct", " === ", "kw", "null", "punct", ") {"], ["br"],
+        ["    ", "var", "logger", "punct", ".", "fn", "warn", "punct", "(", "str", "\"Revenue cache empty, skipping alert\"", "punct", ");"], ["br"],
+        ["    ", "kw", "return", "punct", ";"], ["br"],
+        ["  ", "punct", "}"], ["br"],
+        ["  ", "kw", "if ", "punct", "(", "var", "cachedRevenue", "punct", " > ", "var", "THRESHOLD", "punct", ") {"], ["br"],
+        ["    ", "kw", "await ", "var", "pagerduty", "punct", ".", "fn", "trigger", "punct", "(", "str", "\"Revenue spike detected\"", "punct", ");"], ["br"],
+        ["  ", "punct", "}"], ["br"],
+        ["punct", "}"], ["br"],
+      ],
+      verdict: "Antithesis paused `refreshRevenueCache` for 10ms right after clearing the value — exposing the exact window where `sendRevenueAlert` reads null.",
+      faults: [
+        "scheduled refreshRevenueCache and sendRevenueAlert concurrently",
+        "paused refreshRevenueCache 10ms after clearing the cache",
+        "fired sendRevenueAlert inside the null window",
+      ],
+    },
+    {
+      id: "deadlock",
+      name: "Deadlock",
+      emoji: "🪲",
+      descriptions: {
+        "Web apps":
+          "Nightly cleanup job has no index on the column it deletes by. Full table scan locks the entire table. Every write times out.",
+        "Fintech":
+          "End-of-day reconciliation job locks the transactions table. Every incoming payment times out until it finishes.",
+        "Blockchain":
+          "A validator holds a write lock waiting for consensus. Consensus is waiting for that same validator to release. Neither moves.",
+        "Databases":
+          "A migration script locks a table while a background job tries to index it. Both wait forever. Prod goes down.",
+        "Cloud infrastructure":
+          "A node drain waits for active connections to close. Active connections wait for the node to accept a healthcheck. Neither resolves.",
+      },
+      tag: "Locks",
+      invariant: "Every write should complete within 5 seconds",
+      codeFile: "orders.service.js",
+      code: [
+        ["com", "// No index on account_id — full table scan, locks entire table"], ["br"],
+        ["kw", "async function ", "fn", "purgeDeletedAccounts", "punct", "() {"], ["br"],
+        ["  ", "kw", "const ", "var", "accounts", "punct", " = ", "kw", "await ", "fn", "getDeletedAccounts", "punct", "();"], ["br"],
+        ["  ", "kw", "for ", "punct", "(", "kw", "const ", "var", "account", "kw", " of ", "var", "accounts", "punct", ") {"], ["br"],
+        ["    ", "kw", "await ", "fn", "deleteOrdersByAccount", "punct", "(", "var", "account", "punct", ".", "prop", "id", "punct", ");"], ["br"],
+        ["  ", "punct", "}"], ["br"],
+        ["punct", "}"], ["br"],
+        [],
+        ["kw", "async function ", "fn", "createOrder", "punct", "(", "var", "userId", "punct", ", ", "var", "items", "punct", ") {"], ["br"],
+        ["  ", "kw", "const ", "var", "order", "punct", " = ", "kw", "await ", "fn", "insertOrder", "punct", "(", "var", "userId", "punct", ");"], ["br"],
+        ["  ", "kw", "await ", "fn", "insertOrderItems", "punct", "(", "var", "order", "punct", ".", "prop", "id", "punct", ", ", "var", "items", "punct", ");"], ["br"],
+        ["punct", "}"], ["br"],
+      ],
+      verdict: "Antithesis fired `createOrder` while `purgeDeletedAccounts` was holding the table lock — reproducing a collision that only happens when both jobs run at the same time.",
+      faults: [
+        "started purgeDeletedAccounts at full table scan",
+        "queued createOrder behind the table lock",
+        "let lock_timeout expire before the scan finished",
+      ],
+    },
+    {
+      id: "ordering",
+      name: "Out of Order Event",
+      emoji: "🦋",
+      descriptions: {
+        "Web apps":
+          "User triggers delete account and submit form milliseconds apart. Delete runs first. Submit writes data for a user that no longer exists.",
+        "Fintech":
+          "A refund event arrives before the original payment is committed. Refund succeeds. Payment never posts. Account balance is wrong.",
+        "Blockchain":
+          "A block confirmation arrives before the transaction it confirms is indexed. Chain state is inconsistent for 3 minutes.",
+        "Databases":
+          "A delete event and an insert event arrive in the wrong order. Row gets recreated after deletion. Constraint violated silently.",
+        "Cloud infrastructure":
+          "A scale-down event fires before a health check completes. Instance is terminated mid-request. 500s with no trace.",
+      },
+      tag: "Causality",
+      invariant: "A deleted user should never have new data written to them",
+      codeFile: "event.handler.js",
+      code: [
+        ["kw", "async function ", "fn", "handleEvent", "punct", "(", "var", "userId", "punct", ", ", "var", "event", "punct", ") {"], ["br"],
+        ["  ", "kw", "if ", "punct", "(", "var", "event", "punct", ".", "prop", "type", "punct", " === ", "str", "'delete_account'", "punct", ") {"], ["br"],
+        ["    ", "kw", "await ", "fn", "deleteUserData", "punct", "(", "var", "userId", "punct", ");"], ["br"],
+        ["    ", "kw", "await ", "fn", "markAccountDeleted", "punct", "(", "var", "userId", "punct", ");"], ["br"],
+        ["  ", "punct", "}"], ["br"],
+        [],
+        ["  ", "kw", "if ", "punct", "(", "var", "event", "punct", ".", "prop", "type", "punct", " === ", "str", "'submit_form'", "punct", ") {"], ["br"],
+        ["    ", "kw", "const ", "var", "user", "punct", " = ", "kw", "await ", "fn", "getUser", "punct", "(", "var", "userId", "punct", ");"], ["br"],
+        ["    ", "kw", "await ", "fn", "saveFormSubmission", "punct", "(", "var", "user", "punct", ".", "prop", "id", "punct", ", ", "var", "event", "punct", ".", "prop", "data", "punct", ");"], ["br"],
+        ["    ", "kw", "await ", "fn", "sendConfirmationEmail", "punct", "(", "var", "user", "punct", ".", "prop", "email", "punct", ");"], ["br"],
+        ["  ", "punct", "}"], ["br"],
+        ["punct", "}"], ["br"],
+      ],
+      verdict: "Antithesis reordered these two events — delivering `delete_account` before `submit_form` in a sequence your code never anticipated.",
+      faults: [
+        "delayed submit_form 50ms on the wire",
+        "delivered delete_account first to the server",
+        "released submit_form after the user was wiped",
+      ],
+    },
+    {
+      id: "zombie",
+      name: "Orphaned Job",
+      emoji: "🦟",
+      descriptions: {
+        "Web apps":
+          "Worker crashes mid-job. Restarts and sees the job already marked “processing.” Assumes someone else is handling it. Nobody is. Job never completes.",
+        "Fintech":
+          "A settlement job crashes mid-run. Restarts and sees the batch marked “processing.” Skips it. Settlements never post.",
+        "Blockchain":
+          "A sync job crashes while indexing a block. Restarts, sees the block marked “synced.” Skips it. That block is missing from the index forever.",
+        "Databases":
+          "A vacuum job crashes mid-table. Restarts and sees the table marked “in progress.” Skips it. Dead rows accumulate for weeks.",
+        "Cloud infrastructure":
+          "A provisioning job crashes mid-deploy. Restarts, sees the environment marked “deploying.” Skips it. Instance is half-configured and serving traffic.",
+      },
+      tag: "Failure modes",
+      invariant: "Every job that starts should eventually complete",
+      codeFile: "worker.js",
+      code: [
+        ["kw", "async function ", "fn", "processJob", "punct", "(", "var", "job", "punct", ") {"], ["br"],
+        ["  ", "kw", "await ", "fn", "updateJobStatus", "punct", "(", "var", "job", "punct", ".", "prop", "id", "punct", ", ", "str", "'processing'", "punct", ");"], ["br"],
+        ["  ", "kw", "await ", "fn", "doWork", "punct", "(", "var", "job", "punct", ");"], ["br"],
+        ["  ", "kw", "await ", "fn", "updateJobStatus", "punct", "(", "var", "job", "punct", ".", "prop", "id", "punct", ", ", "str", "'complete'", "punct", ");"], ["br"],
+        ["punct", "}"], ["br"],
+        [],
+        ["kw", "async function ", "fn", "startWorker", "punct", "() {"], ["br"],
+        ["  ", "kw", "const ", "var", "jobs", "punct", " = ", "kw", "await ", "fn", "getJobsByStatus", "punct", "(", "str", "'processing'", "punct", ");"], ["br"],
+        ["  ", "kw", "await ", "fn", "processNewJobs", "punct", "();"], ["br"],
+        ["punct", "}"], ["br"],
+      ],
+      verdict: "Antithesis terminated the node at every possible line inside `processJob` — finding the exact point where a crash leaves the job stuck in `processing` forever.",
+      faults: [
+        "marked job_4821 as 'processing'",
+        "killed the worker pod mid-doWork()",
+        "restarted worker B without checking the heartbeat",
+      ],
+    },
+    {
+      id: "cache",
+      name: "Data Corruption",
+      emoji: "🐞",
+      descriptions: {
+        "Web apps":
+          "Profile update saves to DB. Network hiccup means downstream services never hear about it. User sees old data for hours.",
+        "Fintech":
+          "Balance updates in the core ledger. Risk engine is still reading the old value. Approves a transaction it shouldn’t.",
+        "Blockchain":
+          "Node updates its local state. Peer nodes don’t get the propagation. Two nodes disagree on current chain state for 60 seconds.",
+        "Databases":
+          "A read replica lags 2 seconds behind the primary. Query hits the replica. Returns data that was just deleted. No error thrown.",
+        "Cloud infrastructure":
+          "Config update deploys to 9 of 10 instances. One instance misses it. Serves stale config to 10% of traffic for hours.",
+      },
+      tag: "Consistency",
+      invariant: "Downstream views should always reflect the latest write",
+      codeFile: "profile.js",
+      code: [
+        ["kw", "async function ", "fn", "updateUserProfile", "punct", "(", "var", "userId", "punct", ", ", "var", "data", "punct", ") {"], ["br"],
+        ["  ", "kw", "await ", "fn", "saveProfile", "punct", "(", "var", "userId", "punct", ", ", "var", "data", "punct", ");               ", "com", "// succeeds — written to DB"], ["br"],
+        ["  ", "kw", "await ", "fn", "invalidateOldData", "punct", "(", "var", "userId", "punct", ");"], ["br"],
+        ["                                                 ", "com", "// downstream services miss the update"], ["br"],
+        ["                                                 ", "com", "// user sees old profile for hours"], ["br"],
+        ["punct", "}"], ["br"],
+      ],
+      verdict: "Antithesis partitioned the network between `saveProfile` and `invalidateOldData` — leaving downstream views permanently out of sync with the DB.",
+      faults: [
+        "wrote new profile data to the DB",
+        "partitioned the network during invalidateOldData()",
+        "dropped the invalidation packet — never retried",
+      ],
+    },
+  ];
+  const BUG_BY_ID = Object.fromEntries(PICKER_BUGS.map(b => [b.id, b]));
+
+  // ─── DOM helpers ──────────────────────────────────────────────────
+  // h(tag, attrs?, ...children) — create element. attrs can include
+  // event handlers as on*: { onClick: fn } and a "class" key.
+  function h(tag, attrs, ...children) {
+    const ns = tag === 'svg' || tag === 'g' || tag === 'path' || tag === 'rect'
+      || tag === 'circle' || tag === 'line' || tag === 'text' || tag === 'defs'
+      || tag === 'linearGradient' || tag === 'radialGradient' || tag === 'stop'
+      || tag === 'polyline' || tag === 'polygon' || tag === 'foreignObject'
+      || tag === 'mask' || tag === 'filter' || tag === 'feGaussianBlur'
+      || tag === 'feMerge' || tag === 'feMergeNode'
+      || tag === 'use' || tag === 'symbol' || tag === 'ellipse'
+      ? 'http://www.w3.org/2000/svg' : null;
+    const el = ns ? document.createElementNS(ns, tag) : document.createElement(tag);
+    if (attrs) {
+      for (const k in attrs) {
+        const v = attrs[k];
+        if (v == null || v === false) continue;
+        if (k === 'class') el.setAttribute('class', v);
+        else if (k === 'style' && typeof v === 'object') Object.assign(el.style, v);
+        else if (k === 'html') el.innerHTML = v;
+        else if (k.startsWith('on') && typeof v === 'function') {
+          el.addEventListener(k.slice(2).toLowerCase(), v);
+        } else if (ns) {
+          el.setAttribute(k, String(v));
+        } else if (k in el && typeof v !== 'boolean') {
+          try { el[k] = v; } catch { el.setAttribute(k, String(v)); }
+        } else {
+          el.setAttribute(k, v === true ? '' : String(v));
+        }
+      }
+    }
+    for (const c of children.flat(Infinity)) {
+      if (c == null || c === false) continue;
+      el.appendChild(typeof c === 'string' || typeof c === 'number'
+        ? document.createTextNode(String(c))
+        : c);
+    }
+    return el;
+  }
+
+  function mount(parent, node) {
+    parent.replaceChildren(node);
+  }
+
+  // ─── Icons (minimal lucide-react replacements) ──────────────────────
+  // Each entry is one or more SVG path `d` strings. Stroke-only icons
+  // share the same stroke attrs via the helper below.
+  const ICONS = {
+    chevronDown: ['M6 9l6 6 6-6'],
+    search: ['M21 21l-4.35-4.35', 'M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16z'],
+    logIn: ['M10 17l5-5-5-5', 'M15 12H3', 'M9 21h7a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2H9'],
+    calendar: ['M8 2v4', 'M16 2v4', 'M3 10h18',
+      'M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z'],
+    arrowRight: ['M5 12h14', 'M12 5l7 7-7 7'],
+    bug: ['M8 2l1.88 1.88', 'M14.12 3.88L16 2', 'M12 20v-9', 'M6 13H2', 'M22 13h-4',
+      'M3 21l3-3', 'M21 21l-3-3', 'M3 7c2 2 4 2 6 2', 'M21 7c-2 2-4 2-6 2',
+      'M9 7.13v-1a3.003 3.003 0 1 1 6 0v1',
+      'M9 13a3 3 0 0 1-3-3v0a3 3 0 0 1 3-3', 'M15 13a3 3 0 0 0 3-3v0a3 3 0 0 0-3-3',
+      'M9 20a6 6 0 0 1-6-6v-3a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v3a6 6 0 0 1-6 6'],
+  };
+  function icon(name, size = 16) {
+    const paths = ICONS[name];
+    if (!paths) return h('svg');
+    return h('svg', {
+      width: size, height: size, viewBox: '0 0 24 24',
+      fill: 'none', stroke: 'currentColor', 'stroke-width': '1.8',
+      'stroke-linecap': 'round', 'stroke-linejoin': 'round',
+      'aria-hidden': 'true',
+    }, paths.map(d => h('path', { d })));
+  }
+
+
+  // ─── Hash router ───
+  // Routes:
+  //   #/             → home
+  //   #/sandbox      → bug picker
+  //   #/sandbox/:id  → bug detail
+  //   #/tutorials    → redirect to #/sandbox
+  function parseHash() {
+    const raw = location.hash.replace(/^#\/?/, '');
+    const parts = raw.split('/').filter(Boolean);
+    if (parts.length === 0) return { name: 'redirect', to: '#/sandbox' };
+    if (parts[0] === 'tutorials') return { name: 'redirect', to: '#/sandbox' };
+    if (parts[0] === 'sandbox' && parts.length === 1) return { name: 'sandbox' };
+    if (parts[0] === 'sandbox' && parts.length === 2) return { name: 'detail', bug: parts[1] };
+    return { name: 'notfound', path: raw };
+  }
+
+  const VIEWS = {
+    sandbox: renderSandbox,
+    detail: renderDetail,
+    notfound: renderNotFound,
+  };
+
+  let cleanupCurrentView = null;
+  function route() {
+    if (cleanupCurrentView) { try { cleanupCurrentView(); } catch (e) {} cleanupCurrentView = null; }
+    const r = parseHash();
+    if (r.name === 'redirect') {
+      location.replace(r.to);
+      return;
+    }
+    const root = document.getElementById('root');
+    const view = VIEWS[r.name] || renderNotFound;
+    const result = view(r);
+    if (result && result.nodeType) {
+      mount(root, result);
+    } else if (result && result.node) {
+      mount(root, result.node);
+      cleanupCurrentView = result.cleanup || null;
+      if (typeof result.setup === 'function') {
+        queueMicrotask(() => result.setup());
+      }
+    }
+    window.scrollTo(0, 0);
+  }
+
+  window.addEventListener('hashchange', route);
+  window.addEventListener('DOMContentLoaded', () => {
+    if (!location.hash) location.replace('#/sandbox');
+    else route();
+  });
+
+  // === Phase-0 placeholder views ===
+  // Real implementations land in Phases 3–8.
+  function scaffold(routeName, body) {
+    return h('div', { class: 'scaffold' },
+      h('div', { class: 'route-tag' }, routeName),
+      body,
+      h('nav', null,
+        h('a', { href: '#/' }, 'Home'),
+        h('a', { href: '#/sandbox' }, 'Sandbox'),
+        h('a', { href: '#/sandbox/race' }, 'Detail: race'),
+        h('a', { href: '#/sandbox/deadlock' }, 'Detail: deadlock'),
+        h('a', { href: '#/tutorials' }, 'Tutorials (redirects)'),
+        h('a', { href: '#/nope' }, '404'),
+      ),
+    );
+  }
+
+  // ─── Bug picker view (#/sandbox) ─────────────────────────────────────
+  const BUG_TAGS = [
+    'Web apps',
+    'Fintech',
+    'Blockchain',
+    'Databases',
+    'Cloud infrastructure',
+  ];
+  const INDUSTRY_SLUGS = {
+    'Web apps': 'web',
+    'Fintech': 'fin',
+    'Blockchain': 'chain',
+    'Databases': 'db',
+    'Cloud infrastructure': 'cloud',
+  };
+
+  function renderSandbox() {
+    let activeTag = BUG_TAGS[0];
+
+    const tabBar = h('div', { class: 'tag-tabs', role: 'tablist' });
+    const grid = h('div', { class: 'cards', 'data-industry': INDUSTRY_SLUGS[activeTag] });
+
+    function rebuild() {
+      tabBar.replaceChildren(...BUG_TAGS.map(t =>
+        h('button', {
+          type: 'button',
+          role: 'tab',
+          'aria-selected': String(t === activeTag),
+          'data-industry': INDUSTRY_SLUGS[t],
+          class: 'tag-tab' + (t === activeTag ? ' is-active' : ''),
+          onClick: () => { activeTag = t; rebuild(); },
+        }, t),
+      ));
+      grid.setAttribute('data-industry', INDUSTRY_SLUGS[activeTag]);
+      grid.replaceChildren(...PICKER_BUGS.map(b => bugCard(b, activeTag)));
+    }
+    rebuild();
+
+    const root = h('div', { class: 'picker-shell' },
+      h('div', { class: 'sandbox-bg', 'aria-hidden': 'true' }),
+      h('div', { class: 'picker-root' },
+        h('div', { class: 'picker fade-in' },
+          h('header', null,
+            h('div', null,
+              h('h2', null, 'What is your least favorite bug?'),
+              h('h3', null, 'We’ll show you how to find it and fix it in Antithesis.'),
+            ),
+          ),
+          h('p', { class: 'sub' }),
+          tabBar,
+          grid,
+        ),
+      ),
+    );
+    return root;
+  }
+
+  function bugCard(bug, tag) {
+    const card = h('a', {
+      class: 'card',
+      href: '#/sandbox/' + bug.id,
+      onMouseMove: (e) => {
+        const r = e.currentTarget.getBoundingClientRect();
+        e.currentTarget.style.setProperty('--mx', ((e.clientX - r.left) / r.width) * 100 + '%');
+        e.currentTarget.style.setProperty('--my', ((e.clientY - r.top) / r.height) * 100 + '%');
+      },
+    },
+      h('span', { class: 'card-bug-mark', 'aria-hidden': 'true' }, icon('bug', 32)),
+      h('span', { class: 'card-arrow', 'aria-hidden': 'true' }, '→'),
+      h('div', { class: 'card-body' },
+        h('span', { class: 'card-name' }, bug.name),
+        h('p', { class: 'sub-line' }, bug.descriptions[tag]),
+      ),
+      h('span', { class: 'card-bug', 'aria-hidden': 'true' }, icon('bug', 140)),
+    );
+    return card;
+  }
+
+  function renderDetail(r) {
+    const bug = BUG_BY_ID[r.bug];
+    if (!bug) return renderNotFound({ path: '#/sandbox/' + r.bug });
+    return renderDeepScroll(bug);
+  }
+
+  function renderNotFound(r) {
+    return scaffold('404',
+      h('div', null,
+        h('h1', null, 'Not found'),
+        h('p', null, 'No view for path: ' + (r.path || location.hash)),
+      ),
+    );
+  }
+
+  // ─── Detail view (#/sandbox/:id) ──────────────────────────────────────
+  // Returns { node, setup, cleanup }. setup is run via queueMicrotask after
+  // mount so IntersectionObservers / scroll handlers attach to live DOM.
+
+  function tokensToLines(tokens) {
+    const lines = [];
+    let cur = [];
+    for (const t of tokens) {
+      if (t.length === 0 || t[0] === 'br') { lines.push(cur); cur = []; continue; }
+      const arr = t.slice();
+      while (arr.length) {
+        const a = arr.shift();
+        if (typeof a === 'string' && (/^\s+$/.test(a) || a === '...')) {
+          cur.push({ cls: 'plain', txt: a });
+          continue;
+        }
+        const cls = a == null ? 'plain' : a;
+        const txt = arr.shift() ?? '';
+        cur.push({ cls, txt });
+      }
+    }
+    if (cur.length) lines.push(cur);
+    return lines;
+  }
+
+  function renderCodeBlock(file, tokens) {
+    const lines = tokensToLines(tokens);
+    const pre = h('pre');
+    for (const line of lines) {
+      const div = h('div');
+      if (line.length === 0) div.textContent = ' ';
+      else for (const s of line) div.appendChild(h('span', { class: 'tok-' + s.cls }, s.txt));
+      pre.appendChild(div);
+    }
+    return h('div', { class: 'code' },
+      h('div', { class: 'titlebar' }, file),
+      pre,
+    );
+  }
+
+  // Stepper component. cleanup-aware. Returns { el, setStep, cleanup }.
+  function createStepper(captions, onStep) {
+    let step = 0;
+    let playing = false;
+    let timer = null;
+    const wrap = h('div', { class: 'stepper-wrap' });
+    const caption = h('div', { class: 'step-caption' },
+      h('span', { class: 'step-tag' }, 'step 0'),
+      h('span', { class: 'step-text' }),
+    );
+    const playBtn = h('button', { type: 'button', class: 'play-btn', 'aria-label': 'play' });
+    const backBtn = h('button', { type: 'button', class: 'step-btn' }, '← back');
+    const nextBtn = h('button', { type: 'button', class: 'step-btn' }, 'next →');
+    const fill = h('div', { class: 'step-fill' });
+    const head = h('div', { class: 'step-head' });
+    const track = h('div', { class: 'step-track' }, fill, head);
+    const stepperRow = h('div', { class: 'stepper' }, playBtn, backBtn, track, nextBtn);
+    wrap.append(caption, stepperRow);
+
+    function refresh() {
+      caption.firstChild.textContent = 'step ' + step;
+      caption.lastChild.textContent = captions[step];
+      const pct = (step / 4) * 100;
+      fill.style.width = pct + '%';
+      head.style.left = pct + '%';
+      backBtn.disabled = step === 0;
+      nextBtn.disabled = step === 4;
+      playBtn.replaceChildren(playIcon());
+      playBtn.setAttribute('aria-label', playing ? 'pause' : 'play');
+      onStep(step);
+    }
+    function playIcon() {
+      if (playing) {
+        return h('svg', { width: 14, height: 14, viewBox: '0 0 14 14' },
+          h('rect', { x: 3, y: 2, width: 3, height: 10, fill: 'currentColor' }),
+          h('rect', { x: 8, y: 2, width: 3, height: 10, fill: 'currentColor' }),
+        );
+      }
+      if (step >= 4) {
+        return h('svg', { width: 14, height: 14, viewBox: '0 0 14 14' },
+          h('path', { d: 'M11.5 7 a4.5 4.5 0 1 1 -1.32 -3.18', stroke: 'currentColor', 'stroke-width': '1.6', fill: 'none', 'stroke-linecap': 'round' }),
+          h('path', { d: 'M12 2 L12 5 L9 5', stroke: 'currentColor', 'stroke-width': '1.6', fill: 'none', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }),
+        );
+      }
+      return h('svg', { width: 14, height: 14, viewBox: '0 0 14 14' },
+        h('path', { d: 'M3 2 L11 7 L3 12 Z', fill: 'currentColor' }),
+      );
+    }
+    function clearTimer() { if (timer != null) { clearTimeout(timer); timer = null; } }
+    function tick() {
+      if (!playing) return;
+      if (step >= 4) { playing = false; refresh(); return; }
+      timer = setTimeout(() => { step += 1; refresh(); tick(); }, 1700);
+    }
+    function setStep(s) { clearTimer(); playing = false; step = Math.max(0, Math.min(4, s)); refresh(); }
+    playBtn.addEventListener('click', () => {
+      clearTimer();
+      if (step >= 4) { step = 0; playing = true; refresh(); tick(); return; }
+      playing = !playing; refresh();
+      if (playing) tick();
+    });
+    backBtn.addEventListener('click', () => { clearTimer(); playing = false; if (step > 0) step -= 1; refresh(); });
+    nextBtn.addEventListener('click', () => { clearTimer(); playing = false; if (step < 4) step += 1; refresh(); });
+    track.addEventListener('click', (e) => {
+      clearTimer(); playing = false;
+      const r = track.getBoundingClientRect();
+      const p = (e.clientX - r.left) / r.width;
+      step = Math.max(0, Math.min(4, Math.round(p * 4)));
+      refresh();
+    });
+    refresh();
+    return { el: wrap, setStep, cleanup: clearTimer };
+  }
+
+  // Palette mirrors the CSS custom properties for inline SVG fills.
+  const VIZ_C = {
+    primary: '#c9bfff', primaryStrong: '#917eff', primaryDeep: '#5d40dd',
+    secondary: '#f3affa', good: '#5be38a', err: '#ff8a82',
+    ink: '#f2dbfb', inkDim: '#c9c4d7', line: '#484555', surface: '#16081f',
+  };
+
+  const VIZ_CAPTIONS = {
+    race: [
+      "Idle. Cache holds yesterday's revenue total.",
+      "A reader fires and gets a valid number — everything looks fine.",
+      "The refresh job ticks. It's about to clear the cache to recalculate.",
+      "Cache is now null for ~10ms. A second reader fires inside that window and gets null — alert is silently skipped.",
+      "Refresh finishes. Cache is fresh again. The bug already happened — and left no trace.",
+    ],
+    deadlock: [
+      "Idle. The orders table is free.",
+      "Nightly cleanup job starts. There's no index, so it begins a full table scan.",
+      "Cleanup now holds an exclusive lock on the entire table while it scans millions of rows.",
+      "A user creates an order. The write queues up — waiting for the table lock to release.",
+      "Lock never releases in time. createOrder hits its timeout and the user sees a 500.",
+    ],
+    ordering: [
+      "Idle. The user is logged in and active.",
+      'User clicks "submit form". The submit_form event leaves the client.',
+      'A second later, user clicks "delete account". delete_account leaves the client too.',
+      "delete_account arrives at the server first and wipes the user.",
+      "submit_form arrives next — but the user no longer exists. Orphan row written. 💥",
+    ],
+    zombie: [
+      "Idle. job_4821 is queued, status: pending.",
+      "Worker A picks up the job, marks it processing, starts work.",
+      "Pod crashes mid-job. Status is still processing — but nobody is actually working on it.",
+      "Worker B comes online, scans the queue, sees the job already marked processing, and skips it.",
+      "Job is now a zombie — pulses forever in processing, never completes, never retries.",
+    ],
+    cache: [
+      "Idle. DB and downstream view both show the old name.",
+      "Client sends an UPDATE — saving the new profile data.",
+      "DB persists the write. Source of truth is now correct.",
+      "Service tries to fan out invalidateOldData() to downstream consumers.",
+      "Network hiccup drops the invalidation. Downstream still serves the old name for hours. 🥲",
+    ],
+  };
+
+  function drawRaceViz(step) {
+    const C = VIZ_C; const W = 560;
+    const reads = [{ at: 0.2, l: 'read OK' }, { at: 0.55, l: 'read → null 💥' }];
+    const refresh = [{ at: 0.4, l: 'tick' }, { at: 0.5, l: 'cache=null' }, { at: 0.78, l: 'cache=fresh' }];
+    const x = (a) => 60 + a * (W - 90);
+    const readReached = (i) => (i === 0 && step >= 1) || (i === 1 && step >= 3);
+    const refReached = (a) => (step >= 2 && a <= 0.5) || (step >= 4 && a <= 0.78);
+    const playhead = step === 0 ? 0 : step === 1 ? 0.2 : step === 2 ? 0.42 : step === 3 ? 0.55 : 0.8;
+    const svg = h('svg', { viewBox: `0 0 ${W} 220`, width: '100%', height: '240' },
+      h('line', { x1: 60, y1: 60, x2: W - 30, y2: 60, stroke: C.line, 'stroke-width': '2' }),
+      h('text', { x: 60, y: 42, fill: C.secondary }, 'sendRevenueAlert() 📟  (reader)'),
+      reads.map((n, i) => {
+        const isNull = i === 1;
+        const got = readReached(i);
+        return h('g', null,
+          h('circle', {
+            cx: x(n.at), cy: 60, r: 7,
+            fill: got ? (isNull ? C.err : C.good) : C.surface,
+            stroke: isNull ? C.err : C.good, 'stroke-width': '1.8',
+            class: got && isNull ? 'race-flash' : '',
+          }),
+          h('text', { x: x(n.at), y: 84, 'text-anchor': 'middle', fill: isNull ? C.err : C.inkDim }, n.l),
+        );
+      }),
+      step >= 3 && h('foreignObject', {
+        x: (x(0.5) + x(0.78)) / 2 - 140, y: 96, width: 280, height: 64,
+        style: { overflow: 'visible' },
+      },
+        h('div', {
+          style: {
+            width: 'max-content', margin: '0 auto', padding: '8px 14px',
+            display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '2px',
+            background: 'rgba(255,138,130,0.14)',
+            border: '1px dashed rgba(255,138,130,0.5)',
+            borderRadius: '6px', color: C.err,
+            fontFamily: 'var(--mono)', fontSize: '11px', lineHeight: '1.25',
+            textAlign: 'center', whiteSpace: 'nowrap',
+          },
+        },
+          h('span', null, 'null window · 10ms 😱'),
+          h('span', { style: { fontSize: '10px' } }, 'reader sees null here'),
+        ),
+      ),
+      h('line', { x1: 60, y1: 180, x2: W - 30, y2: 180, stroke: C.line, 'stroke-width': '2' }),
+      h('text', { x: 60, y: 204, fill: C.primary }, 'refreshRevenueCache() 🔄'),
+      refresh.map((n) => h('g', null,
+        h('circle', {
+          cx: x(n.at), cy: 180, r: 7,
+          fill: refReached(n.at) ? C.primaryStrong : C.surface,
+          stroke: C.primaryStrong, 'stroke-width': '1.8',
+        }),
+        h('text', { x: x(n.at), y: 166, 'text-anchor': 'middle', fill: C.inkDim }, n.l),
+      )),
+      step > 0 && [
+        h('line', { x1: x(playhead), y1: 20, x2: x(playhead), y2: 200, stroke: C.ink, 'stroke-dasharray': '2 5', opacity: '.55' }),
+        h('circle', { cx: x(playhead), cy: 20, r: 5, fill: C.ink }),
+      ],
+    );
+    return svg;
+  }
+
+  function drawDeadlockViz(step) {
+    const C = VIZ_C; const W = 560;
+    const fills = [0, 0.15, 0.6, 0.8, 0.95];
+    const lockFill = fills[step];
+    const writerActive = step >= 3;
+    const timedOut = step >= 4;
+    return h('svg', { viewBox: `0 0 ${W} 240`, width: '100%', height: '260' },
+      h('defs', null,
+        h('linearGradient', { id: 'purpgrad', x1: '0', y1: '0', x2: '1', y2: '0' },
+          h('stop', { offset: '0', 'stop-color': C.primaryDeep }),
+          h('stop', { offset: '1', 'stop-color': C.primaryStrong }),
+        ),
+      ),
+      h('text', { x: 80, y: 30, fill: C.primary }, '🧹 purgeDeletedAccounts'),
+      h('text', { x: 80, y: 48, fill: C.inkDim, 'font-size': '10' },
+        step === 0 ? 'idle' : step >= 2 ? 'holds table lock' : 'starting…'),
+      h('rect', { x: 80, y: 60, width: 180, height: 44, rx: 8, fill: C.surface, stroke: C.line }),
+      h('rect', { x: 80, y: 60, width: 180 * lockFill, height: 44, rx: 8, fill: 'url(#purpgrad)' }),
+      h('text', { x: 170, y: 88, 'text-anchor': 'middle', fill: C.ink },
+        step === 0 ? '—' : `scanning ${((lockFill * 4812309) | 0).toLocaleString()} rows`),
+      h('text', { x: 320, y: 30, fill: timedOut ? C.err : writerActive ? C.good : C.inkDim }, '📦 createOrder'),
+      h('text', { x: 320, y: 48, fill: C.inkDim, 'font-size': '10' },
+        !writerActive ? 'idle' : timedOut ? 'timed out' : 'waiting…'),
+      h('rect', { x: 320, y: 60, width: 180, height: 44, rx: 8, fill: C.surface, stroke: timedOut ? C.err : C.line }),
+      writerActive && !timedOut && h('g', { transform: 'translate(410, 82)' },
+        h('circle', { r: 13, fill: 'none', stroke: C.line, 'stroke-width': '2' }),
+        h('circle', { r: 13, fill: 'none', stroke: C.secondary, 'stroke-width': '2', 'stroke-dasharray': '22 60', 'stroke-linecap': 'round' }),
+      ),
+      timedOut && [
+        h('text', { x: 410, y: 92, 'text-anchor': 'middle', 'font-size': '20' }, '🚫'),
+        h('text', { x: 410, y: 120, 'text-anchor': 'middle', fill: C.err }, 'lock_timeout'),
+      ],
+      writerActive && !timedOut && h('text', { x: 410, y: 120, 'text-anchor': 'middle', fill: C.inkDim }, 'queued behind cleanup'),
+    );
+  }
+
+  function drawOrderingViz(step) {
+    const C = VIZ_C; const W = 560;
+    const submitX =
+      step === 0 ? 60 :
+      step === 1 ? 60 + 0.2 * (W - 130) :
+      step === 2 ? 60 + 0.45 * (W - 130) :
+      step === 3 ? 60 + 0.75 * (W - 130) :
+                   60 + 1 * (W - 130);
+    const deleteX = step <= 1 ? 60 : step === 2 ? 60 + 0.3 * (W - 130) : 60 + 1 * (W - 130);
+    const arrived = step >= 3;
+    const orphan = step >= 4;
+    return h('svg', { viewBox: `0 0 ${W} 220`, width: '100%', height: '260' },
+      h('line', { x1: 60, y1: 120, x2: W - 60, y2: 120, stroke: C.line, 'stroke-width': '2' }),
+      h('text', { x: 60, y: 60, fill: C.inkDim }, '📱 client'),
+      h('text', { x: W - 60, y: 60, 'text-anchor': 'end', fill: C.inkDim }, '🗄️ server'),
+      h('circle', { cx: 60, cy: 120, r: 7, fill: C.surface, stroke: C.inkDim }),
+      h('circle', { cx: W - 60, cy: 120, r: 7, fill: arrived ? C.err : C.surface, stroke: arrived ? C.err : C.inkDim }),
+      step >= 1 && h('g', { transform: `translate(${submitX}, 120)` },
+        h('rect', { x: -44, y: -32, width: 88, height: 22, rx: 11, fill: C.surface, stroke: C.good }),
+        h('text', { x: 0, y: -17, 'text-anchor': 'middle', fill: C.good, 'font-size': '10' }, '📝 submit_form'),
+        h('line', { x1: 0, y1: -10, x2: 0, y2: 0, stroke: C.good }),
+        h('circle', { cx: 0, cy: 0, r: 6, fill: C.good }),
+      ),
+      step >= 2 && h('g', { transform: `translate(${deleteX}, 120)` },
+        h('rect', { x: -44, y: 10, width: 88, height: 22, rx: 11, fill: C.surface, stroke: C.err }),
+        h('text', { x: 0, y: 25, 'text-anchor': 'middle', fill: C.err, 'font-size': '10' }, '🗑️ delete_account'),
+        h('line', { x1: 0, y1: 0, x2: 0, y2: 10, stroke: C.err }),
+        h('circle', { cx: 0, cy: 0, r: 6, fill: C.err }),
+      ),
+      arrived && h('text', { x: W - 60, y: 100, 'text-anchor': 'middle', fill: C.err }, 'user deleted'),
+      orphan && [
+        h('text', { x: W - 60, y: 160, 'text-anchor': 'middle', 'font-size': '20' }, '❌'),
+        h('text', { x: W - 60, y: 190, 'text-anchor': 'middle', fill: C.err }, 'orphan row 👻'),
+      ],
+    );
+  }
+
+  function drawZombieViz(step) {
+    const C = VIZ_C; const W = 560;
+    const fill = step <= 0 ? 0 : 0.6;
+    const crashed = step >= 2;
+    const restarted = step >= 3;
+    const skipped = step >= 4;
+    return h('svg', { viewBox: `0 0 ${W} 240`, width: '100%', height: '260' },
+      h('defs', null,
+        h('linearGradient', { id: 'g2', x1: '0', y1: '0', x2: '1', y2: '0' },
+          h('stop', { offset: '0', 'stop-color': C.primaryDeep }),
+          h('stop', { offset: '1', 'stop-color': C.primaryStrong }),
+        ),
+      ),
+      h('text', { x: 60, y: 38, fill: C.primary }, '📨 job_4821 · email digest'),
+      h('text', { x: W - 60, y: 38, 'text-anchor': 'end', fill: skipped ? '#ffd49e' : C.inkDim, 'font-size': '10' },
+        'status: ' + (skipped ? "'processing' (zombie 🦟)" : step === 0 ? "'pending'" : "'processing'")),
+      h('rect', { x: 60, y: 56, width: W - 120, height: 32, rx: 10, fill: C.surface, stroke: skipped ? '#ffd49e' : C.line }),
+      h('rect', { x: 60, y: 56, width: (W - 120) * fill, height: 32, rx: 10, fill: crashed ? C.line : 'url(#g2)' }),
+      h('text', { x: W / 2, y: 78, 'text-anchor': 'middle', fill: crashed ? C.inkDim : C.ink },
+        step === 0 ? '—' : crashed ? 'crashed @ 60% 💥' : `${(fill * 100) | 0}%`),
+      h('text', { x: 60, y: 130, fill: C.inkDim }, '👷 worker A'),
+      h('line', { x1: 60, y1: 140, x2: W - 60, y2: 140, stroke: C.line }),
+      step >= 1 && h('rect', { x: 60, y: 135, width: (W - 120) * 0.36, height: 10, rx: 5,
+        fill: C.primaryStrong, opacity: crashed ? 0.4 : 1 }),
+      crashed && h('text', { x: 60 + (W - 120) * 0.4, y: 132, fill: C.err }, '✕ crashed'),
+      h('text', { x: 60, y: 170, fill: C.inkDim }, '👷 worker B  (restarts)'),
+      h('line', { x1: 60, y1: 180, x2: W - 60, y2: 180, stroke: C.line }),
+      restarted && h('rect', { x: 60 + (W - 120) * 0.5, y: 175, width: (W - 120) * 0.4, height: 10, rx: 5,
+        fill: C.good, opacity: '0.7' }),
+      restarted && h('text', { x: 60 + (W - 120) * 0.5 + 4, y: 172, fill: C.good }, "scan → skip 'processing' → idle"),
+      skipped && [
+        h('text', { x: W / 2, y: 208, 'text-anchor': 'middle', fill: '#ffd49e' }, 'no peer is actually working on it'),
+        h('text', { x: W / 2, y: 226, 'text-anchor': 'middle', fill: C.inkDim, 'font-size': '10' }, 'no heartbeat · no lease · pulses forever'),
+      ],
+    );
+  }
+
+  function drawCacheViz(step) {
+    const C = VIZ_C; const W = 560;
+    const writeP = step >= 1 ? 1 : 0;
+    const dbConfirmed = step >= 2;
+    const invStarted = step >= 3;
+    const dropped = step >= 4;
+    const stale = step >= 4;
+    return h('svg', { viewBox: `0 0 ${W} 240`, width: '100%', height: '260' },
+      h('rect', { x: 40, y: 80, width: 120, height: 80, rx: 12, fill: C.surface, stroke: C.primaryStrong }),
+      h('text', { x: 100, y: 106, 'text-anchor': 'middle', fill: C.primary }, '🗄️ DB'),
+      h('text', { x: 100, y: 128, 'text-anchor': 'middle', fill: dbConfirmed ? C.good : C.inkDim, 'font-size': '10' },
+        dbConfirmed ? 'name: "Ada"' : 'name: "Aida"'),
+      h('text', { x: 100, y: 144, 'text-anchor': 'middle', fill: C.inkDim, 'font-size': '9' },
+        dbConfirmed ? 'updated ✓' : '...'),
+      h('rect', { x: W - 160, y: 80, width: 120, height: 80, rx: 12, fill: C.surface, stroke: stale ? C.err : C.line }),
+      h('text', { x: W - 100, y: 106, 'text-anchor': 'middle', fill: stale ? C.err : C.inkDim }, '📦 DOWNSTREAM'),
+      h('text', { x: W - 100, y: 128, 'text-anchor': 'middle', fill: stale ? C.err : C.inkDim, 'font-size': '10', opacity: stale ? 0.75 : 1 },
+        'name: "Aida"'),
+      h('text', { x: W - 100, y: 144, 'text-anchor': 'middle', fill: C.inkDim, 'font-size': '9' },
+        stale ? 'TTL: 5h 47m 😬' : 'fresh'),
+      h('text', { x: 40, y: 44, fill: C.inkDim }, '👤 client'),
+      h('circle', { cx: 40, cy: 60, r: 5, fill: C.line }),
+      h('line', { x1: 50, y1: 60, x2: 50 + 60 * writeP, y2: 60, stroke: C.good, 'stroke-width': '2.5', 'stroke-linecap': 'round' }),
+      writeP >= 1 && h('text', { x: 125, y: 64, fill: C.good, 'font-size': '10' }, 'UPDATE ✓'),
+      invStarted && h('g', null,
+        h('line', {
+          x1: 160, y1: 120,
+          x2: dropped ? W / 2 : 160 + (W - 320), y2: 120,
+          stroke: dropped ? C.err : C.secondary, 'stroke-width': '2.5',
+          'stroke-linecap': 'round',
+          'stroke-dasharray': dropped ? '5 5' : 'none',
+        }),
+        !dropped && h('circle', { cx: 160 + (W - 320), cy: 120, r: 7, fill: C.secondary }),
+        dropped && h('g', { transform: `translate(${W / 2}, 120)` },
+          h('text', { x: 0, y: 6, 'text-anchor': 'middle', 'font-size': '22' }, '💨'),
+          h('text', { x: 0, y: -22, 'text-anchor': 'middle', fill: C.err }, 'DROPPED'),
+        ),
+        h('text', { x: W / 2, y: 108, 'text-anchor': 'middle', fill: C.inkDim, 'font-size': '9' }, 'invalidateOldData()'),
+      ),
+      stale && [
+        h('text', { x: W - 100, y: 184, 'text-anchor': 'middle', fill: C.err }, '1,247 old reads served'),
+        h('text', { x: W - 100, y: 200, 'text-anchor': 'middle', fill: C.inkDim, 'font-size': '9' }, 'user sees old data 🥲'),
+      ],
+    );
+  }
+
+  const VIZ_DRAW = {
+    race: drawRaceViz,
+    deadlock: drawDeadlockViz,
+    ordering: drawOrderingViz,
+    zombie: drawZombieViz,
+    cache: drawCacheViz,
+  };
+  const VIZ_HEAD_LEFT = {
+    race: 'two processes · same 10ms window',
+    deadlock: 'cleanup holds the lock · writes pile up',
+    ordering: 'two events · racing on the wire',
+    zombie: "job stuck in 'processing' forever",
+    cache: 'DB updated · invalidation dropped',
+  };
+
+  function createViz(bug) {
+    const draw = VIZ_DRAW[bug.id];
+    const captions = VIZ_CAPTIONS[bug.id];
+    const stage = h('div', { class: 'viz-stage' });
+    const stepLabel = h('span', { class: 'pill' }, h('span', { class: 'dot' }), 'STEP 0');
+    const head = h('div', { class: 'viz-head' },
+      h('span', null, VIZ_HEAD_LEFT[bug.id]),
+      stepLabel,
+    );
+    const panel = h('div', { class: 'viz-panel' });
+    const stepper = createStepper(captions, (s) => {
+      stage.replaceChildren(draw(s));
+      stepLabel.lastChild.textContent = '';
+      stepLabel.replaceChildren(h('span', { class: 'dot' }), 'STEP ' + s);
+    });
+    panel.append(head, stage, stepper.el);
+    return { el: panel, cleanup: stepper.cleanup };
+  }
+
+  // ─── FindIt fault-injection tree ───
+  const FINDIT_FAULTS = [
+    '+5ms latency', '+10ms latency', '+25ms latency', '+50ms latency', '+100ms latency',
+    'thread paused', 'process hung', 'process killed', 'node throttled', 'network congestion',
+  ];
+
+  function buildFindItTree(bugId) {
+    const W = 1200, H = 620;
+    const PAD_L = 60, PAD_R = 140, PAD_T = 14, PAD_B = 14;
+    let seed = 0;
+    for (let i = 0; i < bugId.length; i++) seed = (seed * 31 + bugId.charCodeAt(i)) >>> 0;
+    function rand() { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 0xffffffff; }
+    function randInt(lo, hi) { return lo + Math.floor(rand() * (hi - lo + 1)); }
+    function pickFault() { return FINDIT_FAULTS[Math.floor(rand() * FINDIT_FAULTS.length)]; }
+    const MAX_DEPTH = 3;
+    const cols = [PAD_L, PAD_L + (W - PAD_L - PAD_R) * 0.26, PAD_L + (W - PAD_L - PAD_R) * 0.58, W - PAD_R];
+    let nextId = 0;
+    function makeNode(depth) {
+      const node = { id: nextId++, depth, children: [], x: 0, y: 0 };
+      if (depth < MAX_DEPTH) {
+        const fanout = depth === 0 ? randInt(3, 4) : depth === 1 ? randInt(2, 3) : randInt(2, 3);
+        for (let i = 0; i < fanout; i++) node.children.push(makeNode(depth + 1));
+      }
+      return node;
+    }
+    const root = makeNode(0);
+    function countLeaves(n) {
+      if (n.children.length === 0) { n.leafCount = 1; return 1; }
+      n.leafCount = n.children.reduce((s, c) => s + countLeaves(c), 0);
+      return n.leafCount;
+    }
+    countLeaves(root);
+    const usableH = H - PAD_T - PAD_B;
+    function layout(node, top, bottom) {
+      node.x = cols[node.depth];
+      node.y = (top + bottom) / 2;
+      if (node.children.length === 0) return;
+      let cursor = top;
+      for (const child of node.children) {
+        const slice = (bottom - top) * ((child.leafCount || 1) / (node.leafCount || 1));
+        layout(child, cursor, cursor + slice);
+        cursor += slice;
+      }
+    }
+    layout(root, PAD_T, PAD_T + usableH);
+    const nodes = [], edges = [], leaves = [];
+    function walk(node) {
+      nodes.push(node);
+      if (node.children.length === 0) leaves.push(node);
+      for (const c of node.children) {
+        edges.push({ from: node, to: c, fault: pickFault(), showLabel: node.children.length > 1 });
+        walk(c);
+      }
+    }
+    walk(root);
+    const offsetMap = { race: 0.42, deadlock: 0.61, ordering: 0.34, zombie: 0.72, cache: 0.18 };
+    const off = offsetMap[bugId] != null ? offsetMap[bugId] : 0.5;
+    const foundLeaf = leaves[Math.min(leaves.length - 1, Math.floor(leaves.length * off))];
+    const pathLeaves = new Set([foundLeaf.id]);
+    const pathEdges = new Set();
+    let cursor = foundLeaf;
+    while (cursor && cursor.id !== root.id) {
+      const e = edges.find(ed => ed.to.id === cursor.id);
+      if (!e) break;
+      pathEdges.add(e);
+      pathLeaves.add(e.from.id);
+      cursor = e.from;
+    }
+    return { W, H, nodes, edges, root, foundLeaf, pathEdges, pathLeaves };
+  }
+
+  function findItEdgePath(from, to) {
+    const midX = (from.x + to.x) / 2;
+    return `M ${from.x},${from.y} L ${midX},${from.y} L ${midX},${to.y} L ${to.x},${to.y}`;
+  }
+
+  function createFindIt(bug) {
+    const tree = buildFindItTree(bug.id);
+    const { W, H, nodes, edges, root, foundLeaf, pathEdges, pathLeaves } = tree;
+
+    const stage = h('div', { class: 'findit-stage' });
+    const runningBadge = h('div', { class: 'findit-running' },
+      h('span', { class: 'findit-running-dot' }),
+      h('span', null, 'Exploring branches…'),
+    );
+
+    // SVG defs once
+    const defs = h('defs', null,
+      h('linearGradient', { id: 'branchGrad', gradientUnits: 'userSpaceOnUse', x1: '0', y1: '0', x2: W, y2: '0' },
+        h('stop', { offset: '0%', 'stop-color': '#917eff', 'stop-opacity': '0.85' }),
+        h('stop', { offset: '100%', 'stop-color': '#f3affa', 'stop-opacity': '0.85' }),
+      ),
+      h('linearGradient', { id: 'branchGradDim', gradientUnits: 'userSpaceOnUse', x1: '0', y1: '0', x2: W, y2: '0' },
+        h('stop', { offset: '0%', 'stop-color': '#917eff', 'stop-opacity': '0.30' }),
+        h('stop', { offset: '100%', 'stop-color': '#f3affa', 'stop-opacity': '0.30' }),
+      ),
+      h('linearGradient', { id: 'branchGradFound', gradientUnits: 'userSpaceOnUse', x1: '0', y1: '0', x2: W, y2: '0' },
+        h('stop', { offset: '0%', 'stop-color': '#917eff', 'stop-opacity': '0.85' }),
+        h('stop', { offset: '100%', 'stop-color': '#ff6b6b', 'stop-opacity': '0.95' }),
+      ),
+      h('filter', { id: 'foundGlow', x: '-50%', y: '-50%', width: '200%', height: '200%' },
+        h('feGaussianBlur', { stdDeviation: '6', result: 'b' }),
+        h('feMerge', null, h('feMergeNode', { in: 'b' }), h('feMergeNode', { in: 'SourceGraphic' })),
+      ),
+      h('filter', { id: 'purpleGlow', x: '-50%', y: '-50%', width: '200%', height: '200%' },
+        h('feGaussianBlur', { stdDeviation: '3', result: 'b' }),
+        h('feMerge', null, h('feMergeNode', { in: 'b' }), h('feMergeNode', { in: 'SourceGraphic' })),
+      ),
+    );
+
+    const svg = h('svg', {
+      class: 'findit-svg',
+      viewBox: `0 0 ${W} ${H}`,
+      preserveAspectRatio: 'xMidYMid meet',
+    }, defs);
+    stage.appendChild(svg);
+
+    // Pre-build edges/edge-labels/nodes; mutate attrs on phase change.
+    const edgeGs = edges.map((e) => {
+      const path = h('path', {
+        d: findItEdgePath(e.from, e.to),
+        stroke: 'url(#branchGradDim)',
+        'stroke-width': '2.0',
+        fill: 'none',
+        'stroke-linecap': 'round',
+        'stroke-linejoin': 'round',
+        style: { transitionDelay: e.to.depth * 220 + 'ms' },
+      });
+      const g = h('g', { class: 'edge' }, path);
+      return { g, path, e };
+    });
+    edgeGs.forEach(({ g }) => svg.appendChild(g));
+
+    const labelGs = edges.map((e) => {
+      if (!e.showLabel) return null;
+      const midX = (e.from.x + e.to.x) / 2;
+      const mx = (midX + e.to.x) / 2;
+      const ny = e.to.y - 10;
+      const txt = h('text', { x: mx, y: ny, 'text-anchor': 'middle', class: 'flbl' }, e.fault);
+      const g = h('g', { class: 'edge-label', style: { transitionDelay: (e.to.depth * 220 + 100) + 'ms' } }, txt);
+      return { g, txt, e };
+    });
+    labelGs.forEach((lg) => { if (lg) svg.appendChild(lg.g); });
+
+    const nodeGs = nodes.map((n) => {
+      const isLeaf = n.children.length === 0;
+      const r = n.depth === 0 ? 12 : isLeaf ? 7 : 8;
+      const pulse = h('circle', { cx: n.x, cy: n.y, r: 28, fill: 'rgba(255,107,107,0.18)', class: 'found-pulse' });
+      const circle = h('circle', {
+        cx: n.x, cy: n.y, r,
+        fill: n.depth === 0 ? '#c9bfff' : '#917eff',
+        opacity: '0.95',
+        filter: n.depth === 0 ? 'url(#purpleGlow)' : undefined,
+      });
+      const g = h('g', { class: 'node', style: { transitionDelay: (n.depth * 220 + 50) + 'ms' } }, circle);
+      return { g, circle, pulse, n, isLeaf, pulseAttached: false, popupAttached: false };
+    });
+    nodeGs.forEach((ng) => svg.appendChild(ng.g));
+
+    const rootLbl = h('text', { x: root.x - 14, y: root.y + 5, 'text-anchor': 'end', class: 'root-lbl' }, 'run');
+    svg.appendChild(rootLbl);
+    rootLbl.style.display = 'none';
+
+    function applyPhase(phase) {
+      // Edges
+      edgeGs.forEach(({ g, path, e }) => {
+        const visible = phase >= e.to.depth;
+        const isPath = phase >= 4 && pathEdges.has(e);
+        const isFoundEdge = isPath && e.to.id === foundLeaf.id;
+        g.setAttribute('class', 'edge' + (visible ? ' v' : '') + (isPath ? ' p' : ''));
+        path.setAttribute('stroke',
+          isFoundEdge ? 'url(#branchGradFound)'
+          : isPath ? 'url(#branchGrad)'
+          : 'url(#branchGradDim)');
+        path.setAttribute('stroke-width', isFoundEdge ? '3.6' : isPath ? '3.0' : '2.0');
+      });
+      // Labels
+      labelGs.forEach((lg) => {
+        if (!lg) return;
+        const visible = phase >= lg.e.to.depth;
+        const isPath = phase >= 4 && pathEdges.has(lg.e);
+        const isFoundEdge = isPath && lg.e.to.id === foundLeaf.id;
+        lg.g.setAttribute('class', 'edge-label' + (visible ? ' v' : ''));
+        lg.txt.setAttribute('class', isFoundEdge ? 'flbl found' : isPath ? 'flbl on' : 'flbl');
+      });
+      // Nodes
+      nodeGs.forEach((ng) => {
+        const visible = phase >= ng.n.depth;
+        const isFound = phase >= 5 && ng.n.id === foundLeaf.id;
+        const isOnPath = phase >= 4 && pathLeaves.has(ng.n.id) && ng.n.id !== foundLeaf.id;
+        if (ng.isLeaf && !isFound && !isOnPath) {
+          ng.g.style.display = 'none';
+        } else {
+          ng.g.style.display = '';
+        }
+        ng.g.setAttribute('class', 'node' + (visible ? ' v' : ''));
+        ng.circle.setAttribute('fill',
+          isFound ? '#ff6b6b' : isOnPath ? '#f3affa' : ng.n.depth === 0 ? '#c9bfff' : '#917eff');
+        ng.circle.setAttribute('opacity', isFound ? '1' : '0.95');
+        if (isFound) {
+          ng.circle.setAttribute('filter', 'url(#foundGlow)');
+          if (!ng.pulseAttached) {
+            ng.g.insertBefore(ng.pulse, ng.circle);
+            ng.pulseAttached = true;
+          }
+          if (!ng.popupAttached) {
+            const fo = h('foreignObject', {
+              x: ng.n.x + 16, y: ng.n.y - 24, width: 210, height: 56,
+              style: { overflow: 'visible' },
+            },
+              h('div', { class: 'found-popup' },
+                h('div', { class: 'found-popup-title' },
+                  h('span', { class: 'found-popup-x' }, '✕'),
+                  ' Bug Found',
+                ),
+              ),
+            );
+            ng.g.appendChild(fo);
+            ng.popupAttached = true;
+          }
+        } else {
+          ng.circle.setAttribute('filter', ng.n.depth === 0 ? 'url(#purpleGlow)' : '');
+        }
+      });
+      // Root label visible from phase 0
+      rootLbl.style.display = phase >= 0 ? '' : 'none';
+    }
+    applyPhase(-1);
+
+    const findit = h('div', { class: 'findit fade-in' },
+      stage,
+      h('div', { class: 'findit-head' },
+        h('div', { class: 'findit-stat' },
+          h('span', { class: 'findit-stat-num' }, '1.5M'),
+          h('span', { class: 'findit-stat-lbl' }, 'paths explored'),
+        ),
+        h('h2', null,
+          'Antithesis simulates your application environment and injects',
+          h('span', { class: 'findit-em' }, ' realistic production faults'),
+          ' until your',
+          h('span', { class: 'findit-em' }, ' ' + bug.name.toLowerCase() + ' bug'),
+          ' appears.',
+        ),
+      ),
+    );
+
+    let timers = [];
+    let obs = null;
+    function startRun() {
+      runningBadge.style.display = '';
+      stage.insertBefore(runningBadge, svg);
+      applyPhase(0);
+      timers = [
+        setTimeout(() => applyPhase(1), 350),
+        setTimeout(() => applyPhase(2), 850),
+        setTimeout(() => applyPhase(3), 1400),
+        setTimeout(() => applyPhase(4), 2100),
+        setTimeout(() => { applyPhase(5); if (runningBadge.parentNode) runningBadge.parentNode.removeChild(runningBadge); }, 2700),
+      ];
+    }
+
+    function setup() {
+      let triggered = false;
+      obs = new IntersectionObserver((entries) => {
+        for (const e of entries) {
+          if (e.isIntersecting && e.intersectionRatio >= 0.4 && !triggered) {
+            triggered = true;
+            startRun();
+            obs.disconnect(); obs = null;
+          }
+        }
+      }, { threshold: [0, 0.25, 0.4, 0.6, 0.8] });
+      obs.observe(stage);
+    }
+    function cleanup() {
+      for (const t of timers) clearTimeout(t);
+      timers = [];
+      if (obs) { obs.disconnect(); obs = null; }
+    }
+    return { el: findit, setup, cleanup };
+  }
+
+  // Verdict rendering: split on `code` chips, strip leading "Antithesis".
+  function renderVerdict(text) {
+    const stripped = text.replace(/^Antithesis/, '');
+    const parts = stripped.split(/(`[^`]+`)/g);
+    return parts.map((p) =>
+      p.startsWith('`') && p.endsWith('`')
+        ? h('code', { class: 'inline-code' }, p.slice(1, -1))
+        : document.createTextNode(p),
+    );
+  }
+
+  function renderDeepScroll(bug) {
+    // Build content first, capture refs for setup
+    const ctaWrap = h('div', { class: 'vsec-cta-wrap' });
+    const ctaWrapTree = h('div', { class: 'vsec-cta-wrap' });
+    const ctaWrapBook = h('div', { class: 'vsec-cta-wrap' });
+    const stmtEl = h('p', { class: 'stmt', 'aria-label': '"' + bug.invariant + '"' });
+    const caret = h('span', { class: 'type-caret', 'aria-hidden': 'true' });
+    stmtEl.appendChild(caret);
+
+    const sec1 = h('section', { class: 'vsec vsec-code', id: 'sec-code' },
+      h('div', { class: 'vsec-inner' },
+        h('div', { class: 'bug-headline' },
+          h('h1', null, bug.name),
+        ),
+        h('div', { class: 'code-intro' }, 'This is your code:'),
+        renderCodeBlock(bug.codeFile, bug.code),
+        h('div', { class: 'invariant' },
+          h('div', null,
+            h('div', { class: 'lab' }, 'Tell antithesis what should never happen'),
+            stmtEl,
+          ),
+        ),
+      ),
+      ctaWrap,
+    );
+
+    const findit = createFindIt(bug);
+    const sec2 = h('section', { class: 'vsec vsec-tree', id: 'sec-tree' },
+      h('div', { class: 'vsec-inner' }, findit.el),
+      ctaWrapTree,
+    );
+
+    const viz = createViz(bug);
+    const sec3 = h('section', { class: 'vsec vsec-caught', id: 'sec-caught' },
+      h('div', { class: 'vsec-inner caught-inner' },
+        h('div', { class: 'caught-verdict' },
+          h('h2', { class: 'verdict-text' },
+            h('span', { class: 'em' }, 'Antithesis'),
+            ...renderVerdict(bug.verdict),
+          ),
+        ),
+        h('div', { class: 'caught-anim' }, viz.el),
+      ),
+      h('div', { class: 'case-studies' },
+        h('div', { class: 'case-studies-lab' }, 'Read the case studies'),
+        h('ul', { class: 'case-studies-list' },
+          h('li', { class: 'case-study' },
+            h('div', { class: 'case-study-logo' }, 'CONFLUENT'),
+            h('div', { class: 'case-study-stat' }, '40%'),
+            h('p', { class: 'case-study-desc' }, 'Reduction in overall engineering hours spent on testing and triage'),
+            h('a', { class: 'case-study-link', href: '#' }, 'Read more'),
+          ),
+          h('li', { class: 'case-study' },
+            h('div', { class: 'case-study-logo' }, 'TURSO'),
+            h('div', { class: 'case-study-stat' }, '10x'),
+            h('p', { class: 'case-study-desc' }, 'Faster time-to-release with fewer critical failures'),
+            h('a', { class: 'case-study-link', href: '#' }, 'Read more'),
+          ),
+          h('li', { class: 'case-study' },
+            h('div', { class: 'case-study-logo' }, 'MongoDB'),
+            h('div', { class: 'case-study-stat' }, '75+'),
+            h('p', { class: 'case-study-desc' }, 'Severe bugs found that all other testing missed'),
+            h('a', { class: 'case-study-link', href: '#' }, 'Read more'),
+          ),
+        ),
+      ),
+      ctaWrapBook,
+    );
+
+    // Section CTA buttons
+    const sec1Cta = h('button', { type: 'button', class: 'action-cta' },
+      h('span', { class: 'action-cta-text' }, 'Deploy your code to Antithesis'),
+      h('span', { class: 'action-cta-arrow' }, '↓'),
+    );
+    const sec2Cta = h('button', { type: 'button', class: 'action-cta' },
+      h('span', { class: 'action-cta-text' }, 'Find it'),
+      h('span', { class: 'action-cta-arrow' }, '↓'),
+    );
+    const sec3Cta = h('a', { class: 'action-cta', href: 'https://antithesis.com/', target: '_blank', rel: 'noopener' },
+      h('span', { class: 'action-cta-text' }, 'Book a demo'),
+      h('span', { class: 'action-cta-arrow' }, '→'),
+    );
+    ctaWrap.appendChild(sec1Cta);
+    ctaWrapTree.appendChild(sec2Cta);
+    ctaWrapBook.appendChild(sec3Cta);
+
+    function scrollToSection(i) {
+      const refs = [sec1, sec2, sec3];
+      const el = refs[i];
+      if (!el) return;
+      const top = el.getBoundingClientRect().top + window.scrollY - 24;
+      window.scrollTo({ top, behavior: 'smooth' });
+    }
+    sec1Cta.addEventListener('click', () => scrollToSection(1));
+    sec2Cta.addEventListener('click', () => scrollToSection(2));
+
+    // Side nav buttons
+    const navButtons = [
+      { lbl: 'Write code', i: 0 },
+      { lbl: 'Test it', i: 1 },
+      { lbl: 'Find it', i: 2 },
+    ].map((s) => {
+      const btn = h('button', { type: 'button', class: 'vnav-btn' },
+        h('span', { class: 'vnav-num' }, s.i + 1),
+        h('span', { class: 'vnav-lbl' }, s.lbl),
+      );
+      btn.addEventListener('click', () => scrollToSection(s.i));
+      return btn;
+    });
+    const nav = h('nav', { class: 'vnav', 'aria-label': 'Detail sections' }, ...navButtons);
+
+    const backLink = h('a', { href: '#/sandbox', class: 'back-link' },
+      h('span', { 'aria-hidden': 'true' }, '←'),
+      h('span', { class: 'back-link-text' }, 'pick a different bug'),
+    );
+
+    const node = h('div', { class: 'deep-scroll fade-in' },
+      backLink, sec1, sec2, sec3, nav,
+    );
+
+    // Setup lifecycle
+    let typingTimer = null, typingInterval = null;
+    let onScroll = null;
+
+    function setup() {
+      // Typewriter on invariant: 2400ms delay, 28ms/char
+      const fullText = '"' + bug.invariant + '"';
+      let i = 0;
+      typingTimer = setTimeout(() => {
+        typingInterval = setInterval(() => {
+          i += 1;
+          // Insert the text node before the caret
+          while (stmtEl.firstChild !== caret) stmtEl.removeChild(stmtEl.firstChild);
+          stmtEl.insertBefore(document.createTextNode(fullText.slice(0, i)), caret);
+          if (i >= fullText.length) {
+            clearInterval(typingInterval); typingInterval = null;
+            caret.classList.add('is-done');
+          }
+        }, 28);
+      }, 2400);
+
+      // Scroll-driven active section
+      const refs = [sec1, sec2, sec3];
+      onScroll = () => {
+        const probe = window.scrollY + window.innerHeight * 0.35;
+        let idx = 0;
+        for (let k = 0; k < refs.length; k++) {
+          const top = refs[k].getBoundingClientRect().top + window.scrollY;
+          if (probe >= top) idx = k;
+        }
+        navButtons.forEach((b, k) => b.classList.toggle('active', k === idx));
+      };
+      onScroll();
+      window.addEventListener('scroll', onScroll, { passive: true });
+
+      findit.setup();
+    }
+
+    function cleanup() {
+      if (typingTimer) clearTimeout(typingTimer);
+      if (typingInterval) clearInterval(typingInterval);
+      if (onScroll) window.removeEventListener('scroll', onScroll);
+      findit.cleanup();
+      viz.cleanup();
+    }
+
+    return { node, setup, cleanup };
+  }
+  </script>
+</body>
+</html>
